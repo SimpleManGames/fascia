@@ -1,0 +1,218 @@
+namespace fascia.core.ir
+
+/// The element kinds recognised by the v0 class-diagram subset.
+@derive(Copy, Eq, Show)
+pub enum ElementKind {
+    Class,
+    Interface,
+    Enum,
+    AbstractClass,
+}
+
+/// Canonical keyword used when emitting an element header.
+pub fn ElementKind.keyword(kind: ElementKind) -> str {
+    match kind {
+        .Class => "class",
+        .Interface => "interface",
+        .Enum => "enum",
+        .AbstractClass => "abstract class",
+    }
+}
+
+/// Compact tag used inside derived IDs.
+pub fn ElementKind.tag(kind: ElementKind) -> str {
+    match kind {
+        .Class => "class",
+        .Interface => "interface",
+        .Enum => "enum",
+        .AbstractClass => "abstract-class",
+    }
+}
+
+/// One member line inside an element body (stored as trimmed text in v0).
+pub struct Member {
+    pub text: str,
+}
+
+/// A class/interface/enum declaration.
+pub struct Element {
+    pub kind: ElementKind,
+    pub name: str,
+    pub alias: Option<str>,
+    pub id: str,
+    pub members: Vec<Member>,
+    /// 1-based line of the header in the source file.
+    pub line: u32,
+}
+
+/// A relation line between two elements (endpoints are names or aliases).
+pub struct Relation {
+    pub left: str,
+    pub left_card: Option<str>,
+    pub arrow: str,
+    pub right_card: Option<str>,
+    pub right: str,
+    pub label: Option<str>,
+    /// 1-based line in the source file.
+    pub line: u32,
+}
+
+@derive(Copy, Eq, Show)
+pub enum RawKind {
+    Blank,
+    Comment,
+    Opaque,
+}
+
+/// A line preserved verbatim: blank, comment, or unsupported/opaque source.
+pub struct RawLine {
+    pub kind: RawKind,
+    /// Original line text without the trailing newline.
+    pub text: str,
+    /// 1-based line in the source file.
+    pub line: u32,
+}
+
+pub enum Item {
+    Element(Element),
+    Relation(Relation),
+    Raw(RawLine),
+}
+
+@derive(Copy, Eq, Show)
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+pub struct Diagnostic {
+    /// 1-based line number, or 0 when it refers to the whole file.
+    pub line: u32,
+    pub severity: Severity,
+    pub message: str,
+}
+
+/// A parsed diagram: ordered items plus diagnostics. The document never
+/// contains unsupported lines that were silently dropped.
+pub struct Document {
+    pub items: Vec<Item>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Stable ID for an element without an explicit alias: `kind:name`.
+pub fn derived_id(kind: ElementKind, name: str) -> str {
+    "${kind.tag()}:$name"
+}
+
+/// Explicit alias wins; otherwise the deterministic derived ID is used.
+pub fn element_id(kind: ElementKind, name: str, alias: Option<str>) -> str {
+    match alias {
+        .Some(a) => a.clone(),
+        .None => derived_id(kind, name),
+    }
+}
+
+/// Index of the element matching `ref_name` (by display name or ID/alias)
+/// in element order, or none.
+pub fn Document.find_element_index(doc: Document, ref_name: str) -> Option<u64> {
+    let ix: u64 = 0u64
+    for item in doc.items {
+        if item is .Element(e) {
+            if e.name == ref_name || e.id == ref_name {
+                return .Some(ix)
+            }
+            ix += 1u64
+        }
+    }
+    .None
+}
+
+pub fn Document.element_count(doc: Document) -> u64 {
+    let n: u64 = 0u64
+    for item in doc.items {
+        if item is .Element(_) {
+            n += 1u64
+        }
+    }
+    n
+}
+
+pub fn Document.relation_count(doc: Document) -> u64 {
+    let n: u64 = 0u64
+    for item in doc.items {
+        if item is .Relation(_) {
+            n += 1u64
+        }
+    }
+    n
+}
+
+pub fn Document.has_errors(doc: Document) -> bool {
+    for d in doc.diagnostics {
+        if d.severity == .Error {
+            return true
+        }
+    }
+    false
+}
+
+/// Collect the elements in document order (owned copies for layout/tests).
+pub fn Document.elements(doc: Document) -> Vec<Element> {
+    let out: Vec<Element> = []
+    for item in doc.items {
+        if item is .Element(e) {
+            out.push(Element {
+                kind: e.kind,
+                name: e.name.clone(),
+                alias: clone_opt_str(e.alias),
+                id: e.id.clone(),
+                members: clone_members(e.members),
+                line: e.line,
+            })
+        }
+    }
+    out
+}
+
+/// Collect the relations in document order.
+pub fn Document.relations(doc: Document) -> Vec<Relation> {
+    let out: Vec<Relation> = []
+    for item in doc.items {
+        if item is .Relation(r) {
+            out.push(Relation {
+                left: r.left.clone(),
+                left_card: clone_opt_str(r.left_card),
+                arrow: r.arrow.clone(),
+                right_card: clone_opt_str(r.right_card),
+                right: r.right.clone(),
+                label: clone_opt_str(r.label),
+                line: r.line,
+            })
+        }
+    }
+    out
+}
+
+pub fn clone_members(members: Vec<Member>) -> Vec<Member> {
+    let out: Vec<Member> = []
+    for m in members {
+        out.push(Member { text: m.text.clone() })
+    }
+    out
+}
+
+pub fn clone_opt_str(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => .Some(s.clone()),
+        .None => .None,
+    }
+}
+
+/// Diagnostic helpers keep parser code short.
+pub fn Document.push_diagnostic(mut doc: Document, line: u32, severity: Severity, message: str) {
+    doc.diagnostics.push(Diagnostic { line, severity, message: message.clone() })
+}
+
+pub fn Document.push_raw(mut doc: Document, kind: RawKind, text: str, line: u32) {
+    doc.items.push(Item.Raw(RawLine { kind, text: text.clone(), line }))
+}

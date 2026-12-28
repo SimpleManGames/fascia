@@ -1,0 +1,33 @@
+namespace fascia.core.plantuml
+
+test "canonical fixture parse to emit is byte-identical" provide { std.sys.Host } {
+    let text = std.sys.Fs.read_text("examples/skeleton.puml")?
+    let doc = parse_document(text)
+    let emitted = emit_document(doc)
+    assert emitted == text
+}
+
+test "non-canonical subset input is emitted canonically" {
+    let text = "@startuml\nclass   Foo   as   foo   {\n      +x: int\n}\n\nFoo   -->   foo   :   loop\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    let emitted = emit_document(doc)
+    let want = "@startuml\nclass Foo as foo {\n  +x: int\n}\n\nFoo --> foo : loop\n@enduml\n"
+    assert emitted == want
+}
+
+test "emit of non-canonical input is stable across repeated round-trips" {
+    let text = "@startuml\n' header\ninterface   Port   as   port   {\n    +open(): ()   \n}\nclass   Impl   as   impl   {\n}\nimpl   ..|>   port   : realizes\n@enduml\n"
+    let first = emit_document(parse_document(text))
+    let second = emit_document(parse_document(first))
+    assert first == second
+}
+
+test "opaque lines and comments survive emission verbatim" {
+    let text = "@startuml\n' a comment\nskinparam shadowing false\nclass A as a {\n  +x: int\n}\n@enduml\n"
+    let doc = parse_document(text)
+    let emitted = emit_document(doc)
+    assert emitted.contains("' a comment\n")
+    assert emitted.contains("skinparam shadowing false\n")
+    assert emitted.contains("class A as a {\n  +x: int\n}\n")
+}

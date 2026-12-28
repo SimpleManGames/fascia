@@ -1,0 +1,310 @@
+namespace fascia.core.plantuml
+
+/// Tolerant, line-oriented parser for the documented v0 class-diagram subset
+/// (`docs/architecture/plantuml-subset.md`). It never traps on arbitrary
+/// input: unsupported lines become opaque `Raw` items with a diagnostic.
+///
+/// Leading `@startuml` / trailing `@enduml` are treated as framing and are not
+/// stored as items; the emitter always writes them again.
+pub fn parse_document(text: str) -> fascia.core.ir.Document {
+    let doc = fascia.core.ir.Document { items: [], diagnostics: [] }
+    let all_lines = text.split("\n")
+    let all_count = all_lines.len()
+    // A single trailing newline terminates the last line; it is not a blank line.
+    let count = if all_count > 0u64 && all_lines[all_count - 1u64].len() == 0u64 { all_count - 1u64 } else { all_count }
+
+    let started = false
+    let ended = false
+    let in_el = false
+    let el_kind = fascia.core.ir.ElementKind.Class
+    let el_name = ""
+    let el_alias: Option<str> = .None
+    let el_line: u32 = 0u32
+    let el_members: Vec<fascia.core.ir.Member> = []
+
+    let i: u64 = 0u64
+    while i < count {
+        let line_no: u32 = (i + 1u64).to_u32()
+        let raw_line = all_lines[i]
+        let clean = raw_line.replace("\r", "")
+        let trimmed = clean.trim()
+
+        if in_el {
+            if trimmed == "}" {
+                doc.items.push(fascia.core.ir.Item.Element(make_element(el_kind, el_name, el_alias, el_members, el_line)))
+                in_el = false
+                el_name = ""
+                el_alias = .None
+                el_members = []
+            } else if trimmed.len() > 0u64 {
+                el_members.push(fascia.core.ir.Member { text: trimmed.clone() })
+            }
+        } else if trimmed.len() == 0u64 {
+            doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Blank, text: clean.clone(), line: line_no }))
+        } else if trimmed == "@startuml" {
+            if !started && !ended {
+                started = true
+            } else {
+                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, severity: .Error, message: "unexpected @startuml" })
+                doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Opaque, text: clean.clone(), line: line_no }))
+            }
+        } else if trimmed == "@enduml" {
+            if started && !ended {
+                ended = true
+            } else {
+                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, severity: .Warning, message: "unexpected @enduml preserved" })
+                doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Opaque, text: clean.clone(), line: line_no }))
+            }
+        } else if !started || ended {
+            doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, severity: .Error, message: "line outside @startuml/@enduml frame" })
+            doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Opaque, text: clean.clone(), line: line_no }))
+        } else if trimmed.starts_with("'") {
+            doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Comment, text: clean.clone(), line: line_no }))
+        } else {
+            let header = parse_element_header(trimmed)
+            if header is .Some(h) {
+                if h.has_body {
+                    in_el = true
+                    el_kind = h.kind
+                    el_name = h.name.clone()
+                    el_alias = fascia.core.ir.clone_opt_str(h.alias)
+                    el_line = line_no
+                    el_members = []
+                } else {
+                    doc.items.push(fascia.core.ir.Item.Element(make_element(h.kind, h.name, h.alias, [], line_no)))
+                }
+            } else {
+                let rel = parse_relation(trimmed)
+                match move rel {
+                    .Some(r) => {
+                        let mut_r = r
+                        mut_r.line = line_no
+                        doc.items.push(fascia.core.ir.Item.Relation(move mut_r))
+                    }
+                    .None => {
+                        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, severity: .Warning, message: "unsupported line preserved" })
+                        doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Opaque, text: clean.clone(), line: line_no }))
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+
+    if in_el {
+        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: el_line, severity: .Error, message: "unclosed element block" })
+        doc.items.push(fascia.core.ir.Item.Element(make_element(el_kind, el_name, el_alias, el_members, el_line)))
+    }
+    if !started {
+        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: 0u32, severity: .Error, message: "missing @startuml" })
+    }
+    if !ended {
+        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: 0u32, severity: .Error, message: "missing @enduml" })
+    }
+
+    // Validate relation endpoints after all elements are known.
+    let unknown: Vec<(u32, str)> = []
+    for item in doc.items {
+        if item is .Relation(r) {
+            if fascia.core.ir.Document.find_element_index(doc, r.left).is_none() {
+                unknown.push((r.line, "unknown element '${r.left}' in relation"))
+            }
+            if fascia.core.ir.Document.find_element_index(doc, r.right).is_none() {
+                unknown.push((r.line, "unknown element '${r.right}' in relation"))
+            }
+        }
+    }
+    for u in move unknown {
+        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: u.0, severity: .Warning, message: u.1 })
+    }
+    move doc
+}
+
+fn make_element(kind: fascia.core.ir.ElementKind, name: str, alias: Option<str>, members: Vec<fascia.core.ir.Member>, line: u32) -> fascia.core.ir.Element {
+    let id = fascia.core.ir.element_id(kind, name, fascia.core.ir.clone_opt_str(alias))
+    fascia.core.ir.Element {
+        kind,
+        name: name.clone(),
+        alias: fascia.core.ir.clone_opt_str(alias),
+        id,
+        members: fascia.core.ir.clone_members(members),
+        line,
+    }
+}
+
+struct ElementHeader {
+    kind: fascia.core.ir.ElementKind,
+    name: str,
+    alias: Option<str>,
+    has_body: bool,
+}
+
+/// Parse `kind name [as alias] [{]`. Returns none for lines that do not match
+/// the subset's element header grammar (caller falls through to relation/opaque).
+fn parse_element_header(trimmed: str) -> Option<ElementHeader> {
+    let kind = fascia.core.ir.ElementKind.Class
+    let rest: str = ""
+    if trimmed.starts_with("abstract class ") {
+        kind = .AbstractClass
+        rest = trimmed[15..].trim()
+    } else if trimmed.starts_with("class ") {
+        kind = .Class
+        rest = trimmed[6..].trim()
+    } else if trimmed.starts_with("interface ") {
+        kind = .Interface
+        rest = trimmed[10..].trim()
+    } else if trimmed.starts_with("enum ") {
+        kind = .Enum
+        rest = trimmed[5..].trim()
+    } else {
+        return .None
+    }
+    if rest.len() == 0u64 {
+        return .None
+    }
+    let has_body = rest.ends_with("{")
+    if has_body {
+        rest = rest[0..rest.len() - 1u64].trim()
+    }
+    if rest.len() == 0u64 || rest.contains("{") || rest.contains("}") || rest.contains("\"") {
+        return .None
+    }
+    let name: str = rest.clone()
+    let alias: Option<str> = .None
+    if rest.contains(" as ") {
+        let idx = rest.find(" as ") ?? 0u64
+        let nm = rest[0..idx].trim()
+        let al = rest[idx + 4u64..].trim()
+        if nm.len() == 0u64 || al.len() == 0u64 || nm.contains(" ") || al.contains(" ") {
+            return .None
+        }
+        name = nm.clone()
+        alias = .Some(al.clone())
+    } else if rest.contains(" ") {
+        // Multi-word headers (stereotypes, generics with spaces, ...) are not in v0.
+        return .None
+    }
+    if !is_valid_endpoint(name) {
+        return .None
+    }
+    if alias is .Some(a) {
+        if !is_valid_endpoint(a) {
+            return .None
+        }
+    }
+    .Some(ElementHeader { kind, name: name.clone(), alias, has_body })
+}
+
+fn is_arrow(tok: str) -> bool {
+    tok == "-->" || tok == "<--" || tok == "..>" || tok == "<.." || tok == "--" || tok == ".."
+        || tok == "<|--" || tok == "--|>" || tok == "<|.." || tok == "..|>"
+        || tok == "o--" || tok == "--o" || tok == "*--" || tok == "--*"
+        || tok == "o.." || tok == "..o" || tok == "*.." || tok == "..*"
+}
+
+fn is_valid_endpoint(s: str) -> bool {
+    if s.len() == 0u64 {
+        return false
+    }
+    if s.contains("\"") || s.contains("{") || s.contains("}") || s.contains(":") {
+        return false
+    }
+    if s.starts_with("'") || s.starts_with("@") {
+        return false
+    }
+    true
+}
+
+fn unquote(tok: str) -> Option<str> {
+    if tok.len() >= 2u64 && tok.starts_with("\"") && tok.ends_with("\"") {
+        .Some(tok[1u64..tok.len() - 1u64].clone())
+    } else {
+        .None
+    }
+}
+
+/// Parse `left ["card"] arrow ["card"] right [ : label]`.
+fn parse_relation(trimmed: str) -> Option<fascia.core.ir.Relation> {
+    if trimmed.contains("{") || trimmed.contains("}") {
+        return .None
+    }
+    let head: str = trimmed.clone()
+    let label: Option<str> = .None
+    if trimmed.contains(" : ") {
+        let idx = trimmed.find(" : ") ?? 0u64
+        head = trimmed[0..idx].trim().clone()
+        let lab = trimmed[idx + 3u64..].trim()
+        if lab.len() == 0u64 {
+            return .None
+        }
+        label = .Some(lab.clone())
+    }
+    let raw_tokens = head.split(" ")
+    let toks: Vec<str> = []
+    for t in raw_tokens {
+        let tt = t.trim()
+        if tt.len() > 0u64 {
+            toks.push(tt.clone())
+        }
+    }
+    if toks.len() < 3u64 {
+        return .None
+    }
+    let arrow_ix: Option<u64> = .None
+    let j: u64 = 1u64
+    while j < toks.len() {
+        if arrow_ix.is_none() && is_arrow(toks[j]) {
+            arrow_ix = .Some(j)
+        }
+        j += 1u64
+    }
+    let ai = match arrow_ix {
+        .Some(x) => x,
+        .None => return .None,
+    }
+    if ai > 2u64 {
+        return .None
+    }
+    let after = toks.len() - ai - 1u64
+    if after < 1u64 || after > 2u64 {
+        return .None
+    }
+    let left_name = toks[0]
+    if !is_valid_endpoint(left_name) {
+        return .None
+    }
+    let left_card: Option<str> = .None
+    if ai == 2u64 {
+        let card = unquote(toks[1])
+        if card is .Some(c) {
+            left_card = .Some(c.clone())
+        } else {
+            return .None
+        }
+    }
+    let right_card: Option<str> = .None
+    let right_name: str = ""
+    if after == 2u64 {
+        let card = unquote(toks[ai + 1u64])
+        if card is .Some(c) {
+            right_card = .Some(c.clone())
+            right_name = toks[ai + 2u64]
+        } else {
+            return .None
+        }
+    } else {
+        right_name = toks[ai + 1u64]
+    }
+    if !is_valid_endpoint(right_name) {
+        return .None
+    }
+    .Some(fascia.core.ir.Relation {
+        left: left_name.clone(),
+        left_card,
+        arrow: toks[ai].clone(),
+        right_card,
+        right: right_name.clone(),
+        label,
+        line: 0u32,
+    })
+}

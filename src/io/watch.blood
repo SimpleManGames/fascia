@@ -1,0 +1,111 @@
+namespace fascia.io
+
+// File watching and the parse → layout reload pipeline. The UI polls
+// `poll_events` from a short timer so the window loop never blocks.
+
+/// Last path segment, treating both `/` and `\` as separators.
+pub fn base_name(path: str) -> str {
+    let norm = path.replace("\\", "/")
+    let segs = norm.split("/")
+    if segs.len() == 0u64 {
+        path.clone()
+    } else {
+        segs[segs.len() - 1u64].clone()
+    }
+}
+
+/// Directory part of `path`, accepting both `\` and `/` separators on every
+/// host. Returns `.` for a bare file name. (`std.path.parent` follows the POSIX
+/// flavor, so Windows backslash paths are normalized here instead.)
+pub fn parent_dir(path: str) -> str {
+    let norm = path.replace("\\", "/")
+    let segs = norm.split("/")
+    if segs.len() <= 1u64 {
+        return "."
+    }
+    let out = ""
+    let i: u64 = 0u64
+    while i + 1u64 < segs.len() {
+        if i > 0u64 {
+            out.push("/")
+        }
+        out.push(segs[i])
+        i += 1u64
+    }
+    if out.len() == 0u64 {
+        return "/"
+    }
+    // Windows drive root: "C:" + "/" -> "C:/".
+    if out.len() == 2u64 && out.byte(1u64) == 58u8 {
+        out.push("/")
+    }
+    out
+}
+
+/// Open a recursive watcher (50 ms coalescing) attached to the directory
+/// containing `path`. Returns none when the watcher cannot open or the root
+/// cannot be attached, so callers never run with a silently dead watcher.
+/// The returned `watch.Watch` is linear; the caller must close it with
+/// `watch.Watch.close(move w)`.
+pub fn open_watch(path: str) -> Option<watch.Watch> needs { std.sys.Fs } {
+    let dir = parent_dir(path)
+    let cfg = watch.Config.new()
+    cfg.coalesce_ms = 50u64
+    let w = watch.Watch.open(move cfg) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let attached = w.attach(dir)
+    if attached is .None {
+        watch.Watch.close(move w)
+        return .None
+    }
+    .Some(move w)
+}
+
+/// Drain watcher events (waiting up to `wait_ms`) and report whether any event
+/// names the same file as `file_path`. The scratch `batch` is cleared.
+pub fn poll_events(mut w: watch.Watch, file_path: str, mut batch: Vec<watch.Event>, wait_ms: u64) -> bool
+    needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let n = w.next_batch(mut batch, wait_ms) ?? 0u64
+    let target = base_name(file_path)
+    let hit = false
+    if n > 0u64 {
+        for e in batch {
+            if base_name(e.path) == target {
+                hit = true
+            }
+        }
+        batch.clear()
+    }
+    hit
+}
+
+/// Read a file as UTF-8 text, returning none on any I/O or encoding failure.
+pub fn try_read(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed => return .None,
+    }
+    .Some(text)
+}
+
+/// The reload pipeline result: source text, parsed document and layout.
+pub struct Diagram {
+    pub text: str,
+    pub doc: fascia.core.ir.Document,
+    pub layout: fascia.core.layout.Layout,
+}
+
+pub fn parse_diagram(text: str) -> Diagram {
+    let doc = fascia.core.plantuml.parse_document(text)
+    let layout = fascia.core.layout.auto_layout(doc)
+    Diagram { text: text.clone(), doc, layout }
+}
+
+pub fn load_diagram(path: str) -> Option<Diagram> needs { std.sys.Fs } {
+    let read = try_read(path)
+    match read {
+        .Some(text) => .Some(parse_diagram(text)),
+        .None => .None,
+    }
+}

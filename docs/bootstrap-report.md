@@ -74,11 +74,51 @@ Added under `docs/architecture/`, `docs/adr/`, `docs/roadmap.md`, root
 
 ## Phase 3 — Walking skeleton (Gate C)
 
-_(filled in after implementation)_
+Built on branch `feat/walking-skeleton` through a PR (CI required). Modules:
+
+| Path | Namespace | What it does |
+|---|---|---|
+| `src/core/ir.blood` | `fascia.core.ir` | Document/items/diagnostics model, element kinds, stable IDs, derived IDs |
+| `src/core/plantuml/parse.blood` | `fascia.core.plantuml` | Tolerant line parser for the v0 class subset; opaque-line + comment preservation; diagnostics |
+| `src/core/plantuml/emit.blood` | `fascia.core.plantuml` | Canonical deterministic emitter |
+| `src/core/layout.blood` | `fascia.core.layout` | Deterministic layered layout, node sizes, border-clipped edge geometry |
+| `src/io/watch.blood` | `fascia.io` | Watcher open (attach checked), non-blocking event poll, reload pipeline |
+| `src/app/theme.blood`, `paint.blood`, `state.blood` | `fascia.app` | Dark theme tokens, paint marks (`paint_rect` cards, `paint_text` labels, one `canvas_static` child for connectors), runner state/update |
+| `src/main.blood` | `fascia` | Entry: args → load → open watcher → `ui.app.Runner` loop → close watcher |
+
+Automated evidence (`blood check`, `blood lint` 0 findings, `blood test` 18
+passed, `blood build fascia.main -o fascia.exe` all pass locally):
+
+- `parse` fixture → 4 elements + 3 relations with expected aliases/IDs/labels/multiplicities, 0 diagnostics.
+- `emit(parse(examples/skeleton.puml))` is **byte-identical** to the fixture; non-canonical input is canonicalized and stable across round-trips; opaque/comment lines survive verbatim.
+- Layout: finite in-bounds geometry, no overlapping node boxes, edge endpoints on box borders, deterministic across runs, bounded finite output for cycles and empty documents.
+- IO pipeline: `pkg/watch` detects an edited temp diagram and `load_diagram` yields the renamed element (automated live-reload test); events for other files are ignored; `parent_dir`/`base_name` handle both separators.
+- Real window (`fascia.exe examples/skeleton.puml`): opens 1120×760 "Fascia" window, closes cleanly with exit code 0. Screenshot-based check showed the 4 cards/3 labelled connectors, then after an external edit (rename `SessionStore` → `RedisSessionStore`, add `+ping(): bool`) the window re-rendered with the renamed/resized card and new member; **human confirmed** the initial window and the live-reloaded window.
+
+Bug found during the manual canary (and fixed): `std.path.parent`
+follows the POSIX flavor, so on a Windows backslash path it returned an empty
+directory and `watch.Watch.attach("")` silently failed; the app looked alive
+but never received events. Fix: `fascia.io.parent_dir` normalizes `\` to `/`,
+and `fascia.io.open_watch` now returns `None` when open or attach fails, so
+`main` exits 1 with a message instead of running with a dead watcher.
+
+Ownership/API deviations recorded while implementing:
+
+- `ui.app.Runner` requires `S: std.Discard`, which a linear `watch.Watch` is
+  not. The watcher and event batch live as locals in `main` and are borrowed
+  by an inline update closure; `AppState` holds only `path`, `diagram`,
+  `status`. `fascia.app.poll_reload` declares `needs { std.os.Libc,
+  std.sys.Fs, std.sys.Clock }` and is invoked from the inline closure inside
+  `provide { std.sys.Host, ui.WindowHost, std.os.Libc }`.
+- Aggregate rendering uses `v.paint_rect` + `v.paint_text` marks and one
+  `v.canvas_static` child (7 strokes / 3 triangles on the fixture), well under
+  `v.canvas` limits; numbers/word wrapping wait for M2.
+- `package.blood` declares `ffi: Ffi {}` (needed for `std.os.Libc` used by
+  `watch.Watch.next_batch`) and `diff` with its C-ABI allowances.
 
 ## Phase 4 — Tracking and close-out
 
-_(filled in after implementation)_
+_(filled in after creating milestones and issues)_
 
 ## Deviations, open questions, next tasks
 

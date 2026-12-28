@@ -9,9 +9,18 @@ merge, no base snapshot). Merge arrives in M6.
 
 - `pkg/watch` (`watch.Watch`) watches the diagram's parent directory with
   `Config { coalesce_ms: 50, gitignore: false, ignore: [".git", ".blood"] }`.
+  The directory is computed by `fascia.io.parent_dir`, which accepts both `\`
+  and `/` separators (`std.path.parent` follows the POSIX flavor and returns an
+  empty parent for a Windows backslash path).
+- Opening or attaching the watcher is checked: if it fails the app reports the
+  failure and exits non-zero instead of running with a silently dead watcher
+  (`fascia.io.open_watch` returns `Option<watch.Watch>`).
 - The app polls non-blockingly (`next_batch(mut batch, 0)`) on a short UI timer
   (150 ms in the skeleton) so the UI thread never blocks. A blocking watcher
   thread with a UI wakeup can replace this if M9 measurements require it.
+- The linear `watch.Watch` lives on `main`'s stack (the `ui.app.Runner` state
+  must be `Discard`, which a linear handle is not) and is borrowed by the
+  inline update closure; `AppState` holds only path, diagram and status.
 - Events are filtered to the target file path (case-insensitive on Windows,
   normalized separators). Unrelated events are ignored.
 - After a relevant event, the file is read once, parsed, laid out and the

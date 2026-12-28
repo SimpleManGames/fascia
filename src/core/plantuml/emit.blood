@@ -1,0 +1,79 @@
+namespace fascia.core.plantuml
+
+/// Canonical, deterministic emitter for the v0 subset
+/// (`docs/architecture/plantuml-subset.md`).
+///
+/// - Always wraps the body in `@startuml` ... `@enduml` with LF newlines.
+/// - Elements are emitted in block form with two-space member indentation.
+/// - Relations use single spaces and quoted multiplicities.
+/// - Raw items (comments, blank lines, opaque lines) are emitted verbatim in
+///   order, so unsupported source is never dropped.
+pub fn emit_document(doc: fascia.core.ir.Document) -> str {
+    let out = "@startuml\n"
+    for item in doc.items {
+        match item {
+            .Element(e) => emit_element_into(e, mut out),
+            .Relation(r) => emit_relation_into(r, mut out),
+            .Raw(raw) => {
+                out.push(raw.text)
+                out.push("\n")
+            }
+        }
+    }
+    out.push("@enduml\n")
+    out
+}
+
+/// Canonical text of one element block, including its trailing newline.
+pub fn emit_element(e: fascia.core.ir.Element) -> str {
+    let out = ""
+    emit_element_into(e, mut out)
+    out
+}
+
+/// Canonical text of one relation line, including its trailing newline.
+pub fn emit_relation(r: fascia.core.ir.Relation) -> str {
+    let out = ""
+    emit_relation_into(r, mut out)
+    out
+}
+
+fn emit_element_into(e: fascia.core.ir.Element, mut out: str) {
+    out.push(e.kind.keyword())
+    out.push(" ")
+    out.push(e.name)
+    if e.alias is .Some(a) {
+        out.push(" as ")
+        out.push(a)
+    }
+    out.push(" {\n")
+    for m in e.members {
+        out.push("  ")
+        out.push(m.text)
+        out.push("\n")
+    }
+    out.push("}\n")
+}
+
+fn emit_relation_into(r: fascia.core.ir.Relation, mut out: str) {
+    out.push(r.left)
+    if r.left_card is .Some(c) {
+        out.push(" \"")
+        out.push(c)
+        out.push("\"")
+    }
+    out.push(" ")
+    out.push(r.arrow)
+    out.push(" ")
+    if r.right_card is .Some(c) {
+        out.push("\"")
+        out.push(c)
+        out.push("\" ")
+    }
+    out.push(r.right)
+    if r.label is .Some(l) {
+        out.push(" : ")
+        out.push(l)
+    }
+    out.push("\n")
+}

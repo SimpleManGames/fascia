@@ -1,0 +1,25 @@
+namespace fascia.app
+
+// Dark-first theme tokens for the walking skeleton. Kept in one place so
+// M2 can promote them to full named theme tokens (including a light theme).
+
+pub fn color_bg() -> ui.Color { ui.Color.srgb(14u8, 17u8, 22u8, 1.0) }
+pub fn color_surface() -> ui.Color { ui.Color.srgb(22u8, 27u8, 34u8, 1.0) }
+pub fn color_surface_alt() -> ui.Color { ui.Color.srgb(28u8, 34u8, 43u8, 1.0) }
+pub fn color_border() -> ui.Color { ui.Color.srgb(48u8, 54u8, 61u8, 1.0) }
+pub fn color_text() -> ui.Color { ui.Color.srgb(230u8, 237u8, 243u8, 1.0) }
+pub fn color_muted() -> ui.Color { ui.Color.srgb(139u8, 148u8, 158u8, 1.0) }
+pub fn color_edge() -> ui.Color { ui.Color.srgb(125u8, 133u8, 144u8, 1.0) }
+pub fn color_accent() -> ui.Color { ui.Color.srgb(88u8, 166u8, 255u8, 1.0) }
+pub fn color_interface() -> ui.Color { ui.Color.srgb(210u8, 168u8, 255u8, 1.0) }
+pub fn color_enum() -> ui.Color { ui.Color.srgb(126u8, 231u8, 135u8, 1.0) }
+pub fn color_abstract() -> ui.Color { ui.Color.srgb(255u8, 166u8, 87u8, 1.0) }
+
+pub fn kind_border(kind: fascia.core.ir.ElementKind) -> ui.Color {
+    match kind {
+        .Class => color_accent(),
+        .Interface => color_interface(),
+        .Enum => color_enum(),
+        .AbstractClass => color_abstract(),
+    }
+}

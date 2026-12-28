@@ -1,0 +1,112 @@
+namespace fascia.core.layout
+
+fn fixture_layout() -> Layout needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("examples/skeleton.puml")?
+    auto_layout(fascia.core.plantuml.parse_document(text))
+}
+
+fn test_absf(x: f64) -> f64 {
+    if x < 0.0 { -x } else { x }
+}
+
+fn near(a: f64, b: f64) -> bool {
+    test_absf(a - b) <= 0.001
+}
+
+fn rect_finite(r: Rect) -> bool {
+    std.f64.is_finite(r.x) && std.f64.is_finite(r.y) && std.f64.is_finite(r.w)
+        && std.f64.is_finite(r.h) && r.w >= 0.0 && r.h >= 0.0
+}
+
+fn rects_overlap(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+fn on_border(r: Rect, p: Point) -> bool {
+    let in_x = p.x >= r.x - 0.001 && p.x <= r.x + r.w + 0.001
+    let in_y = p.y >= r.y - 0.001 && p.y <= r.y + r.h + 0.001
+    if !in_x || !in_y {
+        return false
+    }
+    let near_v = near(p.x, r.x) || near(p.x, r.x + r.w)
+    let near_h = near(p.y, r.y) || near(p.y, r.y + r.h)
+    near_v || near_h
+}
+
+test "fixture layout has finite in-bounds geometry and no overlapping boxes" provide { std.sys.Host } {
+    let l = fixture_layout()?
+    assert l.nodes.len() == 4u64
+    assert l.edges.len() == 3u64
+    assert rect_finite(l.bounds)
+    assert l.bounds.w > 0.0 && l.bounds.h > 0.0
+
+    for node in l.nodes {
+        assert rect_finite(node.rect)
+        assert node.rect.x >= -0.001 && node.rect.y >= -0.001
+        assert node.rect.x + node.rect.w <= l.bounds.w + 0.001
+        assert node.rect.y + node.rect.h <= l.bounds.h + 0.001
+    }
+
+    let i: u64 = 0u64
+    while i < l.nodes.len() {
+        let j: u64 = i + 1u64
+        while j < l.nodes.len() {
+            assert !rects_overlap(l.nodes[i].rect, l.nodes[j].rect)
+            j += 1u64
+        }
+        i += 1u64
+    }
+
+    for e in l.edges {
+        assert std.f64.is_finite(e.from.x) && std.f64.is_finite(e.from.y)
+        assert std.f64.is_finite(e.to.x) && std.f64.is_finite(e.to.y)
+        assert on_border(l.nodes[e.from_ix].rect, e.from)
+        assert on_border(l.nodes[e.to_ix].rect, e.to)
+    }
+}
+
+test "layout is deterministic for the same document" provide { std.sys.Host } {
+    let a = fixture_layout()?
+    let b = fixture_layout()?
+    assert a.bounds == b.bounds
+    assert a.nodes.len() == b.nodes.len()
+    assert a.edges.len() == b.edges.len()
+    let i: u64 = 0u64
+    while i < a.nodes.len() {
+        assert a.nodes[i].id == b.nodes[i].id
+        assert a.nodes[i].rect == b.nodes[i].rect
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < a.edges.len() {
+        assert a.edges[j].from == b.edges[j].from
+        assert a.edges[j].to == b.edges[j].to
+        j += 1u64
+    }
+}
+
+test "layers follow relation direction on the fixture" provide { std.sys.Host } {
+    let l = fixture_layout()?
+    // SessionStore --> TokenSigner <|.. HmacSigner ..> SignError
+    assert l.nodes[0].rect.y < l.nodes[1].rect.y
+    assert l.nodes[1].rect.y < l.nodes[2].rect.y
+    assert l.nodes[2].rect.y < l.nodes[3].rect.y
+}
+
+test "cycles are bounded and still produce finite geometry" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\na --> b\nb --> c\nc --> a\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.nodes.len() == 3u64
+    assert l.edges.len() == 3u64
+    assert rect_finite(l.bounds)
+    for n in l.nodes {
+        assert rect_finite(n.rect)
+    }
+}
+
+test "empty document yields an empty finite layout" {
+    let l = auto_layout(fascia.core.plantuml.parse_document("@startuml\n@enduml\n"))
+    assert l.nodes.len() == 0u64
+    assert l.edges.len() == 0u64
+    assert l.bounds == Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}

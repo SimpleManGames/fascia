@@ -1,0 +1,216 @@
+namespace fascia.core.layout
+
+// Deterministic layered auto-layout for the v0 class subset. No UI or OS
+// dependency: coordinates are pure `f64` geometry, tested for determinism and
+// invariants (see `src/core/layout_tests.blood` and
+// `docs/architecture/layout-and-rendering.md`).
+
+pub const MIN_W: f64 = 150.0
+pub const PAD_X: f64 = 18.0
+pub const CHAR_W: f64 = 7.6
+pub const HEADER_H: f64 = 34.0
+pub const MEMBER_H: f64 = 22.0
+pub const BOTTOM_PAD: f64 = 10.0
+pub const ROW_GAP: f64 = 52.0
+pub const COL_GAP: f64 = 44.0
+
+@derive(Copy, Eq, Show)
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+pub fn Rect.right(r: Rect) -> f64 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f64 { r.y + r.h }
+pub fn Rect.center(r: Rect) -> Point { Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 } }
+
+/// A laid-out element box. `members` are owned strings for direct painting.
+pub struct NodeBox {
+    pub id: str,
+    pub kind: fascia.core.ir.ElementKind,
+    pub name: str,
+    pub members: Vec<str>,
+    /// Final rectangle after layer/column assignment.
+    pub rect: Rect,
+}
+
+/// A laid-out relation. `from`/`to` are the clipped endpoints on the node borders.
+pub struct Edge {
+    pub from_ix: u64,
+    pub to_ix: u64,
+    pub from: Point,
+    pub to: Point,
+    pub arrow: str,
+    pub label: Option<str>,
+    pub from_card: Option<str>,
+    pub to_card: Option<str>,
+}
+
+pub struct Layout {
+    pub nodes: Vec<NodeBox>,
+    pub edges: Vec<Edge>,
+    /// Bounding box of every node: `x = 0, y = 0, w = widest row, h = total height`.
+    pub bounds: Rect,
+}
+
+fn absf(x: f64) -> f64 {
+    if x < 0.0 { -x } else { x }
+}
+
+fn maxf(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+fn node_size(name: str, members: Vec<str>) -> (f64, f64) {
+    let max_chars: u64 = name.len()
+    for m in members {
+        if m.len() > max_chars {
+            max_chars = m.len()
+        }
+    }
+    let w = maxf(MIN_W, 2.0 * PAD_X + max_chars.to_f64() * CHAR_W)
+    let rows: u64 = if members.len() == 0u64 { 1u64 } else { members.len() }
+    let h = HEADER_H + rows.to_f64() * MEMBER_H + BOTTOM_PAD
+    (w, h)
+}
+
+/// Point on `r`'s border in the direction of `toward` from its `center`.
+fn border_point(r: Rect, center: Point, toward: Point) -> Point {
+    let dx = toward.x - center.x
+    let dy = toward.y - center.y
+    if dx == 0.0 && dy == 0.0 {
+        return center
+    }
+    let hw = r.w / 2.0
+    let hh = r.h / 2.0
+    let tx = if dx == 0.0 { 1.0e300 } else { hw / absf(dx) }
+    let ty = if dy == 0.0 { 1.0e300 } else { hh / absf(dy) }
+    let t = if tx < ty { tx } else { ty }
+    Point { x: center.x + dx * t, y: center.y + dy * t }
+}
+
+/// Lay out all elements in document order. Deterministic: same document in,
+/// same geometry out (no hashing, randomness or clock use).
+pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
+    let elements = fascia.core.ir.Document.elements(doc)
+    let n = elements.len()
+    let nodes: Vec<NodeBox> = []
+    let i: u64 = 0u64
+    while i < n {
+        let e = elements[i]
+        let members: Vec<str> = []
+        for m in e.members {
+            members.push(m.text.clone())
+        }
+        let (w, h) = node_size(e.name, members)
+        nodes.push(NodeBox {
+            id: e.id.clone(),
+            kind: e.kind,
+            name: e.name.clone(),
+            members,
+            rect: Rect { x: 0.0, y: 0.0, w, h },
+        })
+        i += 1u64
+    }
+
+    // Resolve relations to edges in document order; unresolved endpoints are skipped
+    // (the parser already reports them as warnings).
+    let edges: Vec<Edge> = []
+    let relations = fascia.core.ir.Document.relations(doc)
+    for r in relations {
+        let from = fascia.core.ir.Document.find_element_index(doc, r.left)
+        let to = fascia.core.ir.Document.find_element_index(doc, r.right)
+        if from is .Some(fi) && to is .Some(ti) {
+            edges.push(Edge {
+                from_ix: fi,
+                to_ix: ti,
+                from: Point { x: 0.0, y: 0.0 },
+                to: Point { x: 0.0, y: 0.0 },
+                arrow: r.arrow.clone(),
+                label: fascia.core.ir.clone_opt_str(r.label),
+                from_card: fascia.core.ir.clone_opt_str(r.left_card),
+                to_card: fascia.core.ir.clone_opt_str(r.right_card),
+            })
+        }
+    }
+
+    // Longest-path ranking; bounded by `n` passes so cycles cannot loop forever.
+    let layers: Vec<u64> = Vec.filled(n, 0u64)
+    let pass: u64 = 0u64
+    let changed = true
+    while pass < n && changed {
+        changed = false
+        for e in edges {
+            let want = layers[e.from_ix] + 1u64
+            if layers[e.to_ix] < want {
+                layers[e.to_ix] = want
+                changed = true
+            }
+        }
+        pass += 1u64
+    }
+    let layer_count: u64 = 1u64
+    for l in layers {
+        if l + 1u64 > layer_count {
+            layer_count = l + 1u64
+        }
+    }
+
+    let row_w: Vec<f64> = Vec.filled(layer_count, 0.0)
+    let row_h: Vec<f64> = Vec.filled(layer_count, 0.0)
+    let row_count: Vec<u64> = Vec.filled(layer_count, 0u64)
+    let i2: u64 = 0u64
+    while i2 < n {
+        let l = layers[i2]
+        let w = nodes[i2].rect.w
+        if row_count[l] > 0u64 {
+            row_w[l] += COL_GAP
+        }
+        row_w[l] += w
+        row_h[l] = maxf(row_h[l], nodes[i2].rect.h)
+        row_count[l] += 1u64
+        i2 += 1u64
+    }
+    let widest: f64 = 0.0
+    for w in row_w {
+        widest = maxf(widest, w)
+    }
+
+    let y_cursor: f64 = 0.0
+    let l: u64 = 0u64
+    while l < layer_count {
+        let x_cursor = (widest - row_w[l]) / 2.0
+        let i3: u64 = 0u64
+        while i3 < n {
+            if layers[i3] == l {
+                nodes[i3].rect.x = x_cursor
+                nodes[i3].rect.y = y_cursor
+                x_cursor += nodes[i3].rect.w + COL_GAP
+            }
+            i3 += 1u64
+        }
+        y_cursor += row_h[l] + ROW_GAP
+        l += 1u64
+    }
+    let total_h = if layer_count > 0u64 { y_cursor - ROW_GAP } else { 0.0 }
+
+    // Clip each edge to the borders of its endpoint boxes.
+    for e in mut edges {
+        let a = nodes[e.from_ix].rect
+        let b = nodes[e.to_ix].rect
+        let ca = Rect.center(a)
+        let cb = Rect.center(b)
+        e.from = border_point(a, ca, cb)
+        e.to = border_point(b, cb, ca)
+    }
+
+    Layout { nodes, edges, bounds: Rect { x: 0.0, y: 0.0, w: widest, h: total_h } }
+}

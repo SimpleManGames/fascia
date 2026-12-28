@@ -1,0 +1,99 @@
+namespace fascia.io
+
+test "watcher reloads an edited diagram within a second" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("fascia-watch")?
+        defer tmp.close() ?? ()
+        let root: str = tmp.path().clone()
+        let path: str = std.path.join(root, "diagram.puml")
+        let original = std.sys.Fs.read_text("examples/skeleton.puml")?
+        std.sys.write_text(path, original)?
+
+        let w_opt = open_watch(path)
+        let w = match move w_opt {
+            .Some(handle) => handle,
+            .None => {
+                assert false
+                return
+            }
+        }
+        defer watch.Watch.close(move w)
+        let batch: Vec<watch.Event> = Vec.with_capacity(16u64)
+
+        let before_opt = load_diagram(path)
+        let before = match before_opt {
+            .Some(d) => d,
+            .None => {
+                assert false
+                return
+            }
+        }
+        assert fascia.core.ir.Document.element_count(before.doc) == 4u64
+
+        let mutated = original.replace("class SessionStore as session_store", "class RedisSessionStore as session_store")
+        std.sys.write_text(path, mutated)?
+
+        let found = false
+        let waited: u64 = 0u64
+        while waited < 2000u64 && !found {
+            if poll_events(mut w, path, mut batch, 50u64) {
+                let reloaded_opt = load_diagram(path)
+                match reloaded_opt {
+                    .Some(after) => {
+                        let els = fascia.core.ir.Document.elements(after.doc)
+                        if els.len() > 0u64 && els[0].name == "RedisSessionStore" {
+                            found = true
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            waited += 50u64
+        }
+        assert found
+    }
+}
+
+test "poll_events ignores events for other files" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("fascia-watch-other")?
+        defer tmp.close() ?? ()
+        let root: str = tmp.path().clone()
+        let path: str = std.path.join(root, "diagram.puml")
+        let other: str = std.path.join(root, "notes.txt")
+        std.sys.write_text(path, "@startuml\n@enduml\n")?
+
+        let w_opt = open_watch(path)
+        let w = match move w_opt {
+            .Some(handle) => handle,
+            .None => {
+                assert false
+                return
+            }
+        }
+        defer watch.Watch.close(move w)
+        let batch: Vec<watch.Event> = Vec.with_capacity(16u64)
+
+        std.sys.write_text(other, "unrelated")?
+        let hit_other = poll_events(mut w, path, mut batch, 150u64)
+        assert !hit_other
+
+        std.sys.write_text(path, "@startuml\n' changed\n@enduml\n")?
+        let hit_target = poll_events(mut w, path, mut batch, 300u64)
+        assert hit_target
+    }
+}
+
+test "base_name handles both separators and missing files return none" {
+    assert base_name("examples/skeleton.puml") == "skeleton.puml"
+    assert base_name("C:\\work\\fascia\\examples\\skeleton.puml") == "skeleton.puml"
+    assert base_name("plain.puml") == "plain.puml"
+    assert parent_dir("examples/skeleton.puml") == "examples"
+    assert parent_dir("C:\\work\\fascia\\diagram.puml") == "C:/work/fascia"
+    assert parent_dir("diagram.puml") == "."
+    assert parent_dir("/tmp/a.puml") == "/tmp"
+    provide { std.sys.Host } {
+        let missing = try_read("examples/definitely-missing-file.puml")
+        assert missing is .None
+    }
+}

@@ -1,5 +1,66 @@
 namespace fascia
 
+pub fn default_path() -> str {
+    "examples/skeleton.puml"
+}
+
+/// Fascia walking-skeleton entry point.
+///
+/// Usage: `fascia [diagram.puml]` (default `examples/skeleton.puml`).
+/// Opens the native window, renders the diagram, and live-reloads when the
+/// file is edited by an external tool (agent or editor).
 pub fn main() -> u8 {
-    0u8
+    provide { std.sys.Host, ui.WindowHost, std.os.Libc } {
+        let args = std.os.args()
+        let path: str = if args.len() > 0u64 { args[0].clone() } else { default_path() }
+        let loaded = fascia.io.load_diagram(path)
+        let diagram = match move loaded {
+            .Some(d) => d,
+            .None => {
+                std.sys.Stdio.eprintln("fascia: cannot read diagram '${path}'")
+                return 1u8
+            }
+        }
+        let w_opt = fascia.io.open_watch(path)
+        let w = match move w_opt {
+            .Some(handle) => handle,
+            .None => {
+                std.sys.Stdio.eprintln("fascia: cannot watch '${path}'")
+                return 1u8
+            }
+        }
+        let batch: Vec<watch.Event> = Vec.with_capacity(16u64)
+        let s = fascia.app.AppState {
+            path,
+            status: fascia.app.status_line(diagram.doc, diagram.text),
+            diagram,
+        }
+
+        let r = ui.app.Runner.open<u64, fascia.app.Msg>()
+        defer r.close()
+        let cont = true
+        let saw_window = false
+        while cont {
+            cont = r.next(
+                mut s,
+                |s: fascia.app.AppState, mut sh: ui.app.Shell<u64, fascia.app.Msg>| {
+                    fascia.app.shell(s, mut sh)
+                },
+                |w: u64, s: fascia.app.AppState, mut v: ui.View<fascia.app.Msg>| {
+                    fascia.app.draw(w, s, mut v)
+                },
+                |mut s: fascia.app.AppState, move msg: fascia.app.Msg, mut cmds: ui.Cmds<fascia.app.Msg>| {
+                    match move msg {
+                        .Quit => cmds.quit(),
+                        .Poll => fascia.app.poll_reload(mut s, mut w, mut batch),
+                    }
+                },
+            )
+            if r.is_open(0u64) {
+                saw_window = true
+            }
+        }
+        watch.Watch.close(move w)
+        if saw_window { 0u8 } else { 2u8 }
+    }
 }

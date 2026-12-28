@@ -1,0 +1,69 @@
+namespace fascia.app
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Poll,
+    Quit,
+}
+
+/// UI state for the walking skeleton: diagram path, current parsed+laid-out
+/// diagram, and a one-line status message. The watcher lives outside this
+/// struct (it is linear and borrowed by the runner's update closure in main).
+pub struct AppState {
+    pub path: str,
+    pub diagram: fascia.io.Diagram,
+    pub status: str,
+}
+
+pub fn status_line(doc: fascia.core.ir.Document, source_text: str) -> str {
+    let errors: u64 = 0u64
+    let warnings: u64 = 0u64
+    for d in doc.diagnostics {
+        match d.severity {
+            .Error => errors += 1u64,
+            .Warning => warnings += 1u64,
+        }
+    }
+    let els = fascia.core.ir.Document.element_count(doc)
+    let rels = fascia.core.ir.Document.relation_count(doc)
+    let fatal = fascia.core.ir.Document.has_errors(doc)
+    let canonical = fascia.core.plantuml.emit_document(doc) == source_text
+    let fmt = if canonical { "" } else { "; formatting differs from canonical" }
+    if fatal {
+        "$els elements, $rels relations  -  $errors error(s), $warnings warning(s); unsupported lines preserved$fmt"
+    } else if warnings > 0u64 {
+        "$els elements, $rels relations  -  $warnings warning(s); unsupported lines preserved as opaque text$fmt"
+    } else {
+        "$els elements, $rels relations  -  live preview, watching for edits$fmt"
+    }
+}
+
+/// Shell declarations emitted each turn: one window, a 150 ms poll timer and
+/// close-to-quit.
+pub fn shell(_s: AppState, mut sh: ui.app.Shell<u64, Msg>) {
+    sh.window(0u64, "Fascia", 1120.0, 760.0)
+    sh.every("watch-poll", std.time.millis(150), Msg.Poll)
+    sh.on_close(Msg.Quit)
+}
+
+/// Drain watcher events without blocking; when the diagram file changed,
+/// reload/parse/layout it and replace the displayed diagram. A failed read
+/// keeps the last good render and reports the problem in the status line.
+pub fn poll_reload(mut s: AppState, mut w: watch.Watch, mut batch: Vec<watch.Event>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let hit = fascia.io.poll_events(mut w, s.path, mut batch, 0u64)
+    if hit {
+        let loaded = fascia.io.load_diagram(s.path)
+        match move loaded {
+            .Some(next) => {
+                if next.text != s.diagram.text {
+                    s.diagram = move next
+                    s.status = status_line(s.diagram.doc, s.diagram.text)
+                }
+            }
+            .None => {
+                s.status = "read failed  -  keeping the last good render"
+            }
+        }
+    }
+}

@@ -1,0 +1,140 @@
+namespace fascia.core.plantuml
+
+test "parse skeleton fixture into IR" provide { std.sys.Host } {
+    let text = std.sys.Fs.read_text("examples/skeleton.puml")?
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    assert fascia.core.ir.Document.element_count(doc) == 4u64
+    assert fascia.core.ir.Document.relation_count(doc) == 3u64
+
+    let els = fascia.core.ir.Document.elements(doc)
+    assert els[0].kind == .Class
+    assert els[0].name == "SessionStore"
+    assert els[0].id == "session_store"
+    assert els[0].members.len() == 3u64
+    if els[0].alias is .Some(a) {
+        assert a == "session_store"
+    } else {
+        assert false
+    }
+    assert els[1].kind == .Interface
+    assert els[1].name == "TokenSigner"
+    assert els[1].id == "token_signer"
+    assert els[2].kind == .Class
+    assert els[2].members.len() == 3u64
+    assert els[3].kind == .Enum
+    assert els[3].id == "sign_error"
+    assert els[3].members.len() == 2u64
+
+    let rels = fascia.core.ir.Document.relations(doc)
+    let r0 = rels[0]
+    assert r0.left == "SessionStore"
+    assert r0.left_card is .None
+    assert r0.arrow == "-->"
+    assert r0.right_card is .None
+    assert r0.right == "TokenSigner"
+    if r0.label is .Some(l) {
+        assert l == "verifies with"
+    } else {
+        assert false
+    }
+    let r1 = rels[1]
+    assert r1.arrow == "<|.."
+    assert r1.left == "TokenSigner"
+    assert r1.right == "HmacSigner"
+    assert r1.label is .None
+    let r2 = rels[2]
+    assert r2.arrow == "..>"
+    assert r2.right == "SignError"
+    if r2.label is .Some(l) {
+        assert l == "fails with"
+    } else {
+        assert false
+    }
+}
+
+test "parse relation with left and right multiplicities" {
+    let text = "@startuml\nclass A as a {\n  +x: int\n}\nclass B as b {\n}\na \"1\" o-- \"*\" b : stores\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    let rels = fascia.core.ir.Document.relations(doc)
+    assert rels.len() == 1u64
+    let r = rels[0]
+    if r.left_card is .Some(c) {
+        assert c == "1"
+    } else {
+        assert false
+    }
+    if r.right_card is .Some(c) {
+        assert c == "*"
+    } else {
+        assert false
+    }
+    assert r.arrow == "o--"
+}
+
+test "unsupported lines are preserved as opaque with a diagnostic" {
+    let text = "@startuml\n' note\nclass A as a {\n  +x: int\n}\nskinparam shadowing false\nA --> A : self\n@enduml\n"
+    let doc = parse_document(text)
+    assert fascia.core.ir.Document.element_count(doc) == 1u64
+    assert fascia.core.ir.Document.relation_count(doc) == 1u64
+    assert doc.diagnostics.len() == 1u64
+    assert doc.diagnostics[0].severity == .Warning
+    assert doc.diagnostics[0].line == 6u32
+    let saw_opaque = false
+    for item in doc.items {
+        if item is .Raw(raw) {
+            if raw.kind == .Opaque {
+                assert raw.text == "skinparam shadowing false"
+                saw_opaque = true
+            }
+        }
+    }
+    assert saw_opaque
+}
+
+test "missing frame markers and unclosed blocks produce error diagnostics" {
+    let doc = parse_document("@startuml\nclass A as a {\n  +x: int\n")
+    assert fascia.core.ir.Document.has_errors(doc)
+    assert fascia.core.ir.Document.element_count(doc) == 1u64
+    let messages: Vec<str> = []
+    for d in doc.diagnostics {
+        messages.push(d.message.clone())
+    }
+    let has_unclosed = false
+    let has_start = false
+    let has_end = false
+    for m in messages {
+        if m == "unclosed element block" { has_unclosed = true }
+        if m == "missing @startuml" { has_start = true }
+        if m == "missing @enduml" { has_end = true }
+    }
+    assert has_unclosed && has_end && !has_start
+    let no_frame = parse_document("class A as a {\n  +x: int\n")
+    assert fascia.core.ir.Document.has_errors(no_frame)
+    assert fascia.core.ir.Document.element_count(no_frame) == 0u64
+    let no_frame_had_start = false
+    for d in no_frame.diagnostics {
+        if d.message == "missing @startuml" { no_frame_had_start = true }
+    }
+    assert no_frame_had_start
+}
+
+test "unknown relation endpoints are kept with a warning" {
+    let text = "@startuml\nclass A as a {\n}\na --> missing : links\n@enduml\n"
+    let doc = parse_document(text)
+    assert fascia.core.ir.Document.relation_count(doc) == 1u64
+    assert doc.diagnostics.len() == 1u64
+    assert doc.diagnostics[0].severity == .Warning
+    let msg = doc.diagnostics[0].message
+    assert msg.contains("missing")
+}
+
+test "derived id is used when no alias is present" {
+    let text = "@startuml\nclass Plain {\n}\ninterface Port {\n}\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    let els = fascia.core.ir.Document.elements(doc)
+    assert els[0].id == "class:Plain"
+    assert els[1].id == "interface:Port"
+}

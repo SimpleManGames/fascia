@@ -15,14 +15,20 @@ no remote renderer.
 > Status: pre-alpha bootstrap. See [`docs/bootstrap-report.md`](docs/bootstrap-report.md)
 > and [`docs/roadmap.md`](docs/roadmap.md).
 
-## Build
+## Build and run
 
 ```sh
 blood check
 blood test
 blood lint
 blood build fascia.main -o fascia.exe
+./fascia.exe examples/skeleton.puml
 ```
+
+`fascia.exe [diagram.puml]` opens the native window, renders the diagram and
+live-reloads when the file changes on disk (try editing
+`examples/skeleton.puml` while it is open). With no argument it opens
+`examples/skeleton.puml`.
 
 ## Docs
 

@@ -1,0 +1,29 @@
+@startuml
+' Fascia walking-skeleton fixture - a tiny auth subsystem
+
+class SessionStore as session_store {
+  +find(id: SessionId): Option<Session>
+  +save(session: Session): ()
+  +revoke(id: SessionId): ()
+}
+
+interface TokenSigner as token_signer {
+  +sign(claims: Claims): Token
+  +verify(token: Token): Result<Claims, SignError>
+}
+
+class HmacSigner as hmac_signer {
+  +key: Secret
+  +sign(claims: Claims): Token
+  +verify(token: Token): Result<Claims, SignError>
+}
+
+enum SignError as sign_error {
+  Expired
+  BadSignature
+}
+
+SessionStore --> TokenSigner : verifies with
+TokenSigner <|.. HmacSigner
+HmacSigner ..> SignError : fails with
+@enduml

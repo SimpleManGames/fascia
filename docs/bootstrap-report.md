@@ -118,8 +118,99 @@ Ownership/API deviations recorded while implementing:
 
 ## Phase 4 — Tracking and close-out
 
-_(filled in after creating milestones and issues)_
+- **Milestones** `M0`–`M9` created; `M0 - Bootstrap & walking skeleton` is
+  closed as completed, M1–M9 open.
+- **Labels**: `type:epic`, `type:task`, `area:ir`, `area:parser`,
+  `area:emit`, `area:layout`, `area:render`, `area:interaction`,
+  `area:sync`, `area:merge`, `area:review`, `area:cli`, `area:sequence`,
+  `area:ci`, `area:docs`, `priority:p1`, `priority:p2`, `priority:p3`.
+- **Epic issues** (one per milestone M1–M9): #5 M1, #6 M2, #7 M3, #8 M4,
+  #9 M5, #10 M6, #11 M7, #12 M8, #13 M9.
+- **Starter task issues**:
+  - M1: #14 class-subset grammar, #15 golden fixtures + property tests,
+    #16 semantic edits + diagnostics spans.
+  - M2: #17 Sugiyama-style layout, #18 measured compartments/edge routing,
+    #19 theme tokens/pan-zoom/hit-testing.
+  - M3: #20 debounced watch/self-write/recovery, #21 `.layout.json` pins,
+    #22 error-state panel keeping last good render.
+- A GitHub Project board was not created (optional per plan).
+- Final `main` CI: green on Linux core + Windows app for PR #4 before merge.
+
+### Close-out checklist
+
+- [x] Blood 0.0.26 installed; skill read; canaries recorded.
+- [x] Public MIT repo `fascia` exists; topics + description set; `main`
+      protected; PR flow exercised (PRs #1, #2, #3, #4).
+- [x] CI Linux + Windows green on `main`.
+- [x] `AGENTS.md`, `docs/architecture/*`, `docs/adr/*`, `docs/roadmap.md`
+      present.
+- [x] Walking skeleton merged with tests; live reload demonstrated.
+- [x] Milestones + epic issues + starter tasks created.
+- [x] `docs/bootstrap-report.md` written.
 
 ## Deviations, open questions, next tasks
 
-_(filled in at close-out)_
+### Deviations / notes
+
+1. **Prerequisites installed via winget**: PowerShell 7.7.1
+   (`Microsoft.PowerShell`, user scope) and LLVM 23.1.7 (`LLVM.LLVM`). Visual
+   Studio 2022 Community + Windows SDK 10.0.22000 were already present.
+2. **Milestone titles use ASCII ` - `** instead of the typographic em dash
+   used in `docs/roadmap.md`: PowerShell 5.1 native argument encoding mangled
+   the em dash when creating/looking up GitHub milestones. Names, numbers and
+   order match; only the dash differs.
+3. **Owner edit during bootstrap**: PR #3 ("Update README.md", merged by the
+   owner via GitHub web) removed the README License section while the skeleton
+   branch was in progress. The removal was preserved when the skeleton branch
+   was rebased onto `main`; `LICENSE` remains.
+4. **Fixtures landed with the docs PR** (`examples/skeleton.puml`,
+   `examples/golden-path.puml`) so the architecture docs point at real files.
+5. **`examples/golden-path.puml` is not yet a v0-subset round-trip fixture**:
+   it is the full target mock-up for M1+; the skeleton tests use
+   `examples/skeleton.puml` (4 elements, 3 relations, canonical).
+6. **Manifest additions**: `ffi: Ffi {}` (for `std.os.Libc` needed by
+   `watch.Watch.next_batch`), `diff` with its required C-ABI callbacks,
+   `motion` dep; `watch` caps/grant to `walk` as `blood pkg lock` required.
+7. **Windows path bug fixed**: `std.path.parent` is POSIX-flavored, so absolute
+   Windows backslash paths returned an empty directory and `watch.Watch.attach`
+   failed silently. `fascia.io.parent_dir` now normalizes separators, and
+   `open_watch` returns `None` (app exits 1 with message) if open/attach fails.
+8. **Watcher ownership**: `ui.app.Runner` needs `S: Discard`, so the linear
+   `watch.Watch` lives in `main` and is borrowed by the inline update closure
+   rather than stored in `AppState`.
+9. **UI approach**: cards/labels use `v.paint_rect` + `v.paint_text` marks and
+   one `v.canvas_static` child for connectors/dividers rather than `v.canvas`
+   for everything; keeps text readable above fills and stays far below canvas
+   caps for the skeleton fixture.
+10. **CI**: both jobs passed as written on the first push (Linux archive with
+    SHA-256 verification; Windows `install.ps1 -Version 0.0.26`); no runner
+    workaround was needed. `actions/checkout@v4` shows a Node 20 deprecation
+    annotation (non-blocking).
+
+### Open questions (deferred)
+
+- Exact M1 grammar boundaries: annotations/stereotypes, generics, packages,
+  notes, `skinparam` handling; structured member model.
+- Layout specifics: ranking/ordering heuristics, label placement, how pins
+  interact with newly added nodes.
+- Whether comments anchor to members/relationship ends in v1; exact
+  `.review.json` extras.
+- Exact handoff prompt wording; whether a copy is saved to disk.
+- Conflict UI details (per-field choices, whether "take both" exists).
+- Launch UX (arg, recent files, open dialog, drag-and-drop).
+- Sequence fragment nesting policy; notes scope; activation-bar editing.
+- Viewport state is app-local (decided); packaging format for M9, light theme,
+  export formats.
+- GitHub Projects board use (deferred; not created).
+
+### Three suggested next tasks
+
+1. **#14 — M1: expand the class-subset grammar** (packages/namespaces,
+   stereotypes, structured members, relation kinds) and update
+   `docs/architecture/plantuml-subset.md`.
+2. **#15 — M1: golden fixtures + round-trip/property tests** for every subset
+   example, including extracting a subset-sized fixture from
+   `examples/golden-path.puml`.
+3. **#17 — M2: Sugiyama-style layer assignment, ordering and coordinate
+   assignment** in `fascia.core.layout` (with #16 semantic edits as the
+   parallel M1 companion).

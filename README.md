@@ -29,7 +29,3 @@ blood build fascia.main -o fascia.exe
 - [`AGENTS.md`](AGENTS.md) — orientation for coding agents
 - [`docs/architecture/`](docs/architecture/) — architecture and contracts
 - [`docs/roadmap.md`](docs/roadmap.md) — milestones M0–M9
-
-## License
-
-MIT © 2026 Riley Smith

@@ -1,0 +1,45 @@
+@startuml
+' Fascia golden-path mock-up — a tiny auth subsystem
+' docs/architecture/feature/golden-path.puml
+
+class Session as session {
+  +id: SessionId
+  +expiresAt: Instant
+  +isExpired(now: Instant): bool
+}
+
+class SessionStore as session_store {
+  +find(id: SessionId): Option<Session>
+  +save(session: Session): ()
+  +revoke(id: SessionId): ()
+}
+
+interface TokenSigner as token_signer {
+  +sign(claims: Claims): Token
+  +verify(token: Token): Result<Claims, SignError>
+}
+
+class HmacSigner as hmac_signer {
+  +key: Secret
+  +sign(claims: Claims): Token
+  +verify(token: Token): Result<Claims, SignError>
+}
+
+class Claims as claims {
+  +subject: UserId
+  +issuedAt: Instant
+  +expiresAt: Instant
+}
+
+enum SignError as sign_error {
+  Expired
+  BadSignature
+}
+
+SessionStore "1" o-- "*" Session : stores
+SessionStore --> TokenSigner : verifies with
+TokenSigner <|.. HmacSigner
+HmacSigner ..> Claims : signs
+Session ..> Claims : carries
+TokenSigner ..> SignError : fails with
+@enduml

@@ -1,0 +1,21 @@
+# Blood build outputs
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+*.ilk
+*.wasm
+*.ir
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local scratch
+/tmp/

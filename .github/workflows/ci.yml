@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.26"
+  BLOOD_TOOLCHAIN_AUTO: "1"
+
+jobs:
+  linux:
+    name: Linux core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          set -euo pipefail
+          ver="$BLOOD_VERSION"
+          base="https://github.com/anomalyco/blood/releases/download/v$ver"
+          archive="blood-$ver-linux-x86_64.tar.gz"
+          mkdir -p "$HOME/.local/blood"
+          curl -fsSL "$base/$archive" -o "/tmp/$archive"
+          curl -fsSL "$base/SHA256SUMS.txt" -o /tmp/SHA256SUMS.txt
+          (cd /tmp && grep "  $archive\$" SHA256SUMS.txt > archive.sha256 && sha256sum -c archive.sha256)
+          tar -xzf "/tmp/$archive" -C "$HOME/.local/blood"
+          test -x "$HOME/.local/blood/blood"
+          test -s "$HOME/.local/blood/std-store/sysroot.k2"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Blood version
+        run: blood --version
+
+      - name: Check
+        run: blood check
+
+      - name: Lint
+        run: blood lint
+
+      - name: Test
+        run: blood test
+
+      - name: Build app entry
+        run: blood build fascia.main -o fascia-linux
+
+  windows:
+    name: Windows app
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'install-blood.ps1'
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $installer
+          pwsh -NoProfile -File $installer -Version $env:BLOOD_VERSION
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Blood version
+        shell: pwsh
+        run: blood --version
+
+      - name: Check
+        shell: pwsh
+        run: blood check
+
+      - name: Lint
+        shell: pwsh
+        run: blood lint
+
+      - name: Test
+        shell: pwsh
+        run: blood test
+
+      - name: Build app entry
+        shell: pwsh
+        run: blood build fascia.main -o fascia.exe

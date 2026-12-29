@@ -1071,3 +1071,153 @@ test "retype rejects unknown targets and collisions" {
         "name 'A' is already in use",
     )
 }
+
+test "rename_element wrapper updates element and references" {
+    let doc = parse_clean("@startuml\nclass Old as old {\n}\nclass Other as other {\n}\nOld --> Other : uses\nnote right of Old : memo\n@enduml\n")
+    let next = expect_ok(rename_element(doc, "Old", "New"))
+
+    let els = fascia.core.ir.Document.elements(next)
+    assert els.len() == 2u64
+    let renamed = els[0]
+    assert renamed.name == "New"
+    assert renamed.qualified_name == "New"
+    assert renamed.id == "old"
+    assert opt_str_is(renamed.alias, "old")
+    assert renamed.line == 2u32
+    let rels = fascia.core.ir.Document.relations(next)
+    assert rels.len() == 1u64
+    assert rels[0].left == "New"
+    assert rels[0].right == "Other"
+    let notes = fascia.core.ir.Document.notes(next)
+    assert notes.len() == 1u64
+    assert notes[0].target == "New"
+
+    let want = "@startuml\nclass New as old {\n}\nclass Other as other {\n}\nNew --> Other : uses\nnote right of New : memo\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}
+
+test "add_element wrapper inserts canonical element block" {
+    let doc = parse_clean("@startuml\nclass Existing {\n}\n@enduml\n")
+    let member = fascia.core.ir.Member {
+        text: "+run(): ()",
+        visibility: .Some(.Public),
+        kind: .Method,
+        is_static: false,
+        is_abstract: false,
+    }
+    let members: Vec<fascia.core.ir.Member> = []
+    members.push(member)
+    let stereotypes: Vec<str> = []
+    stereotypes.push("service")
+
+    let next = expect_ok(add_element(doc, .Interface, "Added", .Some("added"), stereotypes, members, .None))
+    let els = fascia.core.ir.Document.elements(next)
+    assert els.len() == 2u64
+    let added = els[1]
+    assert added.kind == .Interface
+    assert added.name == "Added"
+    assert opt_str_is(added.alias, "added")
+    assert added.id == "added"
+    assert added.qualified_name == "Added"
+    assert added.line == 0u32
+    assert added.stereotypes.len() == 1u64
+    assert added.stereotypes[0] == "service"
+    assert added.members.len() == 1u64
+    assert added.members[0].text == "+run(): ()"
+    assert next.items.len() == 2u64
+    if next.items[1] is .Element(e) {
+        assert e.name == "Added"
+    } else {
+        assert false
+    }
+
+    let want = "@startuml\nclass Existing {\n}\ninterface Added <<service>> as added {\n  +run(): ()\n}\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}
+
+test "remove_element wrapper cascades relations and notes" {
+    let doc = parse_clean("@startuml\nclass Keep as keep {\n}\nclass Gone as gone {\n}\nGone --> Keep : a\nKeep --> gone : b\nnote right of Gone : note a\nnote left of gone : note b\n@enduml\n")
+    let next = expect_ok(remove_element(doc, "gone"))
+
+    assert fascia.core.ir.Document.element_count(next) == 1u64
+    assert fascia.core.ir.Document.relation_count(next) == 0u64
+    assert fascia.core.ir.Document.notes(next).len() == 0u64
+    let els = fascia.core.ir.Document.elements(next)
+    assert els.len() == 1u64
+    assert els[0].name == "Keep"
+    assert els[0].id == "keep"
+    assert next.items.len() == 1u64
+
+    let want = "@startuml\nclass Keep as keep {\n}\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}
+
+test "connect wrapper appends relation with cardinality and label" {
+    let doc = parse_clean("@startuml\nclass A {\n}\nclass B as b {\n}\n@enduml\n")
+    let next = expect_ok(connect(doc, "A", "b", .Composition, .Some("1"), .Some("0..*"), .Some("owns parts")))
+
+    let rels = fascia.core.ir.Document.relations(next)
+    assert rels.len() == 1u64
+    let r = rels[0]
+    assert r.left == "A"
+    assert r.right == "b"
+    assert r.kind == .Composition
+    assert r.arrow == "*--"
+    assert opt_str_is(r.left_card, "1")
+    assert opt_str_is(r.right_card, "0..*")
+    assert opt_str_is(r.label, "owns parts")
+    assert r.line == 0u32
+    assert next.items.len() == 3u64
+    if next.items[2] is .Relation(last) {
+        assert last.arrow == "*--"
+    } else {
+        assert false
+    }
+
+    let want = "@startuml\nclass A {\n}\nclass B as b {\n}\nA \"1\" *-- \"0..*\" b : owns parts\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    let reparsed_rels = fascia.core.ir.Document.relations(reparsed)
+    assert reparsed_rels.len() == 1u64
+    assert reparsed_rels[0].kind == .Composition
+    assert opt_str_is(reparsed_rels[0].label, "owns parts")
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}
+
+test "retype_element wrapper changes kind and derived id" {
+    let doc = parse_clean("@startuml\nclass Model {\n}\n@enduml\n")
+    let next = expect_ok(retype_element(doc, "Model", .Interface))
+
+    let els = fascia.core.ir.Document.elements(next)
+    assert els.len() == 1u64
+    let e = els[0]
+    assert e.kind == .Interface
+    assert e.name == "Model"
+    assert e.qualified_name == "Model"
+    assert e.id == "interface:Model"
+    assert e.line == 2u32
+
+    let want = "@startuml\ninterface Model {\n}\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    let reparsed_els = fascia.core.ir.Document.elements(reparsed)
+    assert reparsed_els[0].kind == .Interface
+    assert reparsed_els[0].id == "interface:Model"
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}

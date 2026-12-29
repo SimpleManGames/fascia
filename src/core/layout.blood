@@ -310,7 +310,8 @@ pub struct Edge {
     pub arrow_kind: ArrowKind,
     /// Routed polyline in layout coordinates from source border to target
     /// border: first point equals `from`, last point equals `to`, and it avoids
-    /// the interiors of non-endpoint node boxes.
+    /// the interiors of all node boxes (including its endpoints, touching only
+    /// their borders at the route ends).
     pub route: Vec<Point>,
     /// Measured placement box for `label` in layout coordinates, when present.
     pub label_rect: Option<Rect>,
@@ -472,24 +473,22 @@ fn route_segment_hits_interior(a: Point, b: Point, r: Rect) -> bool {
     t1 - t0 > 1.0e-6
 }
 
-fn route_is_clear(
-    points: Vec<Point>,
-    nodes: Vec<NodeBox>,
-    from_ix: u64,
-    to_ix: u64,
-) -> bool {
+fn segment_is_clear(a: Point, b: Point, nodes: Vec<NodeBox>) -> bool {
+    for node in nodes {
+        if route_segment_hits_interior(a, b, node.rect) {
+            return false
+        }
+    }
+    true
+}
+
+fn route_is_clear(points: Vec<Point>, nodes: Vec<NodeBox>) -> bool {
     let si: u64 = 0u64
     while si + 1u64 < points.len() {
         let p0 = points[si]
         let p1 = points[si + 1u64]
-        let ni: u64 = 0u64
-        while ni < nodes.len() {
-            if ni != from_ix && ni != to_ix {
-                if route_segment_hits_interior(p0, p1, nodes[ni].rect) {
-                    return false
-                }
-            }
-            ni += 1u64
+        if !segment_is_clear(p0, p1, nodes) {
+            return false
         }
         si += 1u64
     }
@@ -612,17 +611,206 @@ fn border_port(p: Point, r: Rect) -> Point {
     p
 }
 
-/// Choose the first clear candidate route (straight, orthogonal L, ported
-/// gutter corridors, and outer perimeter combinations) or the deterministic
-/// outer-right fallback.
+fn point_inside_node(p: Point, r: Rect) -> bool {
+    p.x > r.x + 0.5 && p.x < r.x + r.w - 0.5
+        && p.y > r.y + 0.5 && p.y < r.y + r.h - 0.5
+}
+
+fn point_in_any_node(p: Point, nodes: Vec<NodeBox>) -> bool {
+    for node in nodes {
+        if point_inside_node(p, node.rect) {
+            return true
+        }
+    }
+    false
+}
+
+fn add_grid_coord(mut coords: Vec<f64>, value: f64) {
+    let i: u64 = 0u64
+    while i < coords.len() {
+        if absf(coords[i] - value) <= 0.001 {
+            return
+        }
+        i += 1u64
+    }
+    coords.push(value)
+}
+
+fn sort_grid_coords(mut coords: Vec<f64>) {
+    let i: u64 = 1u64
+    while i < coords.len() {
+        let key = coords[i]
+        let j = i
+        while j > 0u64 && coords[j - 1u64] > key {
+            coords[j] = coords[j - 1u64]
+            j -= 1u64
+        }
+        coords[j] = key
+        i += 1u64
+    }
+}
+
+fn find_grid_coord(coords: Vec<f64>, value: f64) -> u64 {
+    let i: u64 = 0u64
+    while i < coords.len() {
+        if absf(coords[i] - value) <= 0.001 {
+            return i
+        }
+        i += 1u64
+    }
+    0u64
+}
+
+/// Deterministic orthogonal visibility-grid fallback: sorted x/y lanes around
+/// every node edge plus outer margins and port coordinates, then BFS over the
+/// free grid from `port_a` to `port_b`. Every accepted vertex and grid segment
+/// is validated against all node interiors, so the path is guaranteed clear.
+fn grid_route(
+    from: Point,
+    to: Point,
+    port_a: Point,
+    port_b: Point,
+    nodes: Vec<NodeBox>,
+) -> Vec<Point> {
+    let clearance = 4.0
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    add_grid_coord(mut xs, port_a.x)
+    add_grid_coord(mut xs, port_b.x)
+    add_grid_coord(mut ys, port_a.y)
+    add_grid_coord(mut ys, port_b.y)
+
+    let min_l = nodes[0].rect.x
+    let max_r = nodes[0].rect.x + nodes[0].rect.w
+    let min_t = nodes[0].rect.y
+    let max_b = nodes[0].rect.y + nodes[0].rect.h
+    for node in nodes {
+        let r = node.rect
+        if r.x < min_l {
+            min_l = r.x
+        }
+        if r.x + r.w > max_r {
+            max_r = r.x + r.w
+        }
+        if r.y < min_t {
+            min_t = r.y
+        }
+        if r.y + r.h > max_b {
+            max_b = r.y + r.h
+        }
+        add_grid_coord(mut xs, r.x - clearance)
+        add_grid_coord(mut xs, r.x + r.w + clearance)
+        add_grid_coord(mut ys, r.y - clearance)
+        add_grid_coord(mut ys, r.y + r.h + clearance)
+    }
+    let out = ROUTE_GUTTER
+    add_grid_coord(mut xs, min_l - out - clearance)
+    add_grid_coord(mut xs, min_l - out)
+    add_grid_coord(mut xs, max_r + out)
+    add_grid_coord(mut xs, max_r + out + clearance)
+    add_grid_coord(mut ys, min_t - out - clearance)
+    add_grid_coord(mut ys, min_t - out)
+    add_grid_coord(mut ys, max_b + out)
+    add_grid_coord(mut ys, max_b + out + clearance)
+    sort_grid_coords(mut xs)
+    sort_grid_coords(mut ys)
+
+    let nx = xs.len()
+    let ny = ys.len()
+    let total = nx * ny
+    let ix_a = find_grid_coord(xs, port_a.x)
+    let iy_a = find_grid_coord(ys, port_a.y)
+    let ix_b = find_grid_coord(xs, port_b.x)
+    let iy_b = find_grid_coord(ys, port_b.y)
+    let start = iy_a * nx + ix_a
+    let goal = iy_b * nx + ix_b
+    let visited: Vec<bool> = Vec.filled(total, false)
+    let parent: Vec<u64> = Vec.filled(total, u64.MAX)
+    let queue: Vec<u64> = []
+    visited[start] = true
+    queue.push(start)
+    let head: u64 = 0u64
+    while head < queue.len() {
+        let cur = queue[head]
+        head += 1u64
+        if cur == goal {
+            break
+        }
+        let cix = cur % nx
+        let ciy = cur / nx
+        let cur_pt = Point { x: xs[cix], y: ys[ciy] }
+        let neighbors: Vec<u64> = []
+        if cix > 0u64 {
+            neighbors.push(cur - 1u64)
+        }
+        if cix + 1u64 < nx {
+            neighbors.push(cur + 1u64)
+        }
+        if ciy > 0u64 {
+            neighbors.push(cur - nx)
+        }
+        if ciy + 1u64 < ny {
+            neighbors.push(cur + nx)
+        }
+        for nb in neighbors {
+            if visited[nb] {
+                continue
+            }
+            let npt = Point { x: xs[nb % nx], y: ys[nb / nx] }
+            if point_in_any_node(npt, nodes) {
+                continue
+            }
+            if !segment_is_clear(cur_pt, npt, nodes) {
+                continue
+            }
+            visited[nb] = true
+            parent[nb] = cur
+            queue.push(nb)
+        }
+    }
+
+    let route: Vec<Point> = []
+    route.push(from)
+    if visited[goal] {
+        let rev: Vec<u64> = []
+        let cur = goal
+        let walking = true
+        while walking {
+            rev.push(cur)
+            if cur == start {
+                walking = false
+            } else {
+                let prev = parent[cur]
+                if prev == u64.MAX {
+                    walking = false
+                } else {
+                    cur = prev
+                }
+            }
+        }
+        let k = rev.len()
+        while k > 0u64 {
+            k -= 1u64
+            let id = rev[k]
+            route.push(Point { x: xs[id % nx], y: ys[id / nx] })
+        }
+    } else {
+        route.push(port_a)
+        route.push(port_b)
+    }
+    route.push(to)
+    route
+}
+
+/// Choose the first clear fast-path candidate route (straight, orthogonal L,
+/// ported gutter corridors, outer perimeter combinations) validated against
+/// all node interiors, otherwise use the deterministic visibility-grid router.
 fn pick_route(
     from: Point,
     to: Point,
     from_rect: Rect,
     to_rect: Rect,
     nodes: Vec<NodeBox>,
-    from_ix: u64,
-    to_ix: u64,
 ) -> Vec<Point> {
     let port_a = border_port(from, from_rect)
     let port_b = border_port(to, to_rect)
@@ -674,11 +862,11 @@ fn pick_route(
     candidates.push(route_port_corner_y_x(from, port_a, port_b, to, left, bottom))
 
     for cand in candidates {
-        if route_is_clear(cand, nodes, from_ix, to_ix) {
+        if route_is_clear(cand, nodes) {
             return cand.clone()
         }
     }
-    route_port_x(from, port_a, port_b, to, right)
+    grid_route(from, to, port_a, port_b, nodes)
 }
 
 fn box_clear_of_nodes(box: Rect, nodes: Vec<NodeBox>) -> bool {
@@ -1089,7 +1277,7 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
         let cb = Rect.center(b)
         e.from = border_point(a, ca, cb)
         e.to = border_point(b, cb, ca)
-        e.route = pick_route(e.from, e.to, a, b, nodes, e.from_ix, e.to_ix)
+        e.route = pick_route(e.from, e.to, a, b, nodes)
 
         let label = fascia.core.ir.clone_opt_str(e.label)
         match label {

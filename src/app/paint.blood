@@ -42,31 +42,37 @@ fn emit_marks(s: AppState, mut v: ui.View<Msg>) {
             border_color: kind_color,
         })
 
-        let name_font = ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center)
-        let member_font = ui.Font.aligned(12.0, ui.FACE_MONO, .Left)
+        let name_size = fascia.core.layout.NAME_FONT_SIZE
+        let member_size = fascia.core.layout.MEMBER_FONT_SIZE
+        let name_pad = (fascia.core.layout.HEADER_H - name_size) / 2.0
+        let member_pad = (fascia.core.layout.MEMBER_H - member_size) / 2.0
+        let name_font = ui.Font.aligned(to_f32(name_size), ui.FACE_SEMIBOLD, .Center)
+        let member_font = ui.Font.aligned(to_f32(member_size), ui.FACE_MONO, .Left)
         for comp in node.compartments {
             let ci: u64 = 0u64
             while ci < comp.lines.len() {
                 if comp.kind == .Name {
-                    let ly = r.y + comp.rect.y + ci.to_f64() * fascia.core.layout.HEADER_H + 6.0
+                    let m = fascia.core.layout.measure_text_face(comp.lines[ci], name_size, .Semibold)
+                    let ly = r.y + comp.rect.y + name_pad + ci.to_f64() * m.height
                     v.paint_text(comp.lines[ci], ui.PaintText {
                         at: ui.Rect.new(
                             px(r.x + comp.rect.x),
                             px(ly),
                             to_f32(comp.rect.w),
-                            to_f32(fascia.core.layout.HEADER_H - 12.0),
+                            to_f32(m.height),
                         ),
                         color: text_color,
                         font: name_font,
                     })
                 } else {
-                    let ly = r.y + comp.rect.y + ci.to_f64() * fascia.core.layout.MEMBER_H
+                    let m = fascia.core.layout.measure_text_face(comp.lines[ci], member_size, .Mono)
+                    let ly = r.y + comp.rect.y + member_pad + ci.to_f64() * m.height
                     v.paint_text(comp.lines[ci], ui.PaintText {
                         at: ui.Rect.new(
                             px(r.x + comp.rect.x),
                             px(ly),
                             to_f32(comp.rect.w),
-                            to_f32(fascia.core.layout.MEMBER_H),
+                            to_f32(m.height),
                         ),
                         color: text_color,
                         font: member_font,
@@ -79,8 +85,16 @@ fn emit_marks(s: AppState, mut v: ui.View<Msg>) {
 
     // Edge labels and multiplicities as positioned text marks from the layout's
     // measured placement boxes.
-    let label_font = ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Left)
-    let card_font = ui.Font.aligned(11.0, ui.FACE_REGULAR, .Left)
+    let label_font = ui.Font.aligned(
+        to_f32(fascia.core.layout.LABEL_FONT_SIZE),
+        ui.FACE_MEDIUM,
+        .Left,
+    )
+    let card_font = ui.Font.aligned(
+        to_f32(fascia.core.layout.CARD_FONT_SIZE),
+        ui.FACE_REGULAR,
+        .Left,
+    )
     for e in l.edges {
         if e.label is .Some(lab) {
             if e.label_rect is .Some(r) {

@@ -13,6 +13,9 @@ pub const MEMBER_H: f64 = 22.0
 pub const BOTTOM_PAD: f64 = 10.0
 pub const ROW_GAP: f64 = 52.0
 pub const COL_GAP: f64 = 44.0
+/// Font sizes the measured layout targets (matches the painter fonts).
+pub const NAME_FONT_SIZE: f64 = 14.0
+pub const MEMBER_FONT_SIZE: f64 = 12.0
 
 @derive(Copy, Eq, Show)
 pub struct Point {
@@ -32,6 +35,76 @@ pub fn Rect.right(r: Rect) -> f64 { r.x + r.w }
 pub fn Rect.bottom(r: Rect) -> f64 { r.y + r.h }
 pub fn Rect.center(r: Rect) -> Point { Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 } }
 
+/// Deterministic text metrics from the pure core metric model (no UI or font
+/// dependency). `width` is the widest measured line, `height` is the total
+/// block height, and `line_count` is the number of measured lines.
+@derive(Copy, Eq, Show)
+pub struct TextMetrics {
+    pub width: f64,
+    pub height: f64,
+    pub line_count: u64,
+}
+
+/// Measure one line of `text` at `font_size`. Pure and deterministic: widths
+/// come from core metric constants, never from `pkg/ui`.
+pub fn measure_text(text: str, font_size: f64) -> TextMetrics {
+    let scale = font_size / MEMBER_FONT_SIZE
+    TextMetrics {
+        width: text.len().to_f64() * CHAR_W * scale,
+        height: font_size,
+        line_count: 1u64,
+    }
+}
+
+/// Wrap `text` to fit `max_width` at `font_size`. Seam placeholder: returns
+/// the whole text as one unwrapped line until M2 wrapping lands.
+pub fn wrap_text(text: str, max_width: f64, font_size: f64) -> Vec<str> {
+    let out: Vec<str> = []
+    if measure_text(text, font_size).width > max_width {
+        // Placeholder: long lines are not wrapped yet.
+        out.push(text.clone())
+        return out
+    }
+    out.push(text.clone())
+    out
+}
+
+/// Aggregate metrics for a block of already-wrapped lines: `width` is the
+/// widest line, `height` is the summed line height, `line_count` is the
+/// number of lines.
+pub fn measure_lines(lines: Vec<str>, font_size: f64) -> TextMetrics {
+    let width: f64 = 0.0
+    for line in lines {
+        let w = measure_text(line, font_size).width
+        if w > width {
+            width = w
+        }
+    }
+    TextMetrics {
+        width,
+        height: lines.len().to_f64() * font_size,
+        line_count: lines.len(),
+    }
+}
+
+/// Class compartment categories, in top-to-bottom order inside a node box.
+@derive(Copy, Eq, Show)
+pub enum CompartmentKind {
+    Name,
+    Fields,
+    Methods,
+}
+
+/// One measured compartment of a class box: wrapped text lines and its
+/// rectangle relative to the owning node's `rect` origin.
+pub struct Compartment {
+    pub kind: CompartmentKind,
+    /// Wrapped text lines in painting order.
+    pub lines: Vec<str>,
+    /// Measured rectangle relative to the node's `rect` origin (`0, 0`).
+    pub rect: Rect,
+}
+
 /// A laid-out element box. `members` are owned strings for direct painting.
 pub struct NodeBox {
     pub id: str,
@@ -40,6 +113,30 @@ pub struct NodeBox {
     pub members: Vec<str>,
     /// Final rectangle after layer/column assignment.
     pub rect: Rect,
+    /// Measured name / fields / methods compartments. Intended contract: three
+    /// compartments in order `.Name`, `.Fields`, `.Methods` (empty ones have
+    /// no lines and zero height), each with wrapped `lines` and a measured
+    /// `rect` relative to this box's `rect` origin. Seam placeholder: empty.
+    pub compartments: Vec<Compartment>,
+}
+
+/// Arrowhead glyph kind at an edge's head. Intended mapping from relation
+/// kind: Extension/Realization -> `.Triangle` (hollow triangle), Aggregation
+/// -> `.Diamond` (hollow diamond), Composition -> `.FilledDiamond`,
+/// Dependency -> `.Open`, Association -> `.Open` when the arrow has a head
+/// (`--` -> `.None`). Seam placeholder: `.Triangle` for every edge.
+@derive(Copy, Eq, Show)
+pub enum ArrowKind {
+    /// No arrowhead (plain line).
+    None,
+    /// Open V-shaped head (dependency/association direction).
+    Open,
+    /// Hollow triangle (extension/realization).
+    Triangle,
+    /// Hollow diamond (aggregation).
+    Diamond,
+    /// Filled diamond (composition).
+    FilledDiamond,
 }
 
 /// A laid-out relation. `from`/`to` are the clipped endpoints on the node borders.
@@ -52,6 +149,25 @@ pub struct Edge {
     pub label: Option<str>,
     pub from_card: Option<str>,
     pub to_card: Option<str>,
+    /// Semantic relation kind copied from the IR.
+    pub relation_kind: fascia.core.ir.RelationKind,
+    /// Arrowhead glyph kind for this edge (see `ArrowKind`). Seam placeholder:
+    /// always `.Triangle` (the v0 painter behaviour), not yet derived from
+    /// `relation_kind` / `arrow`.
+    pub arrow_kind: ArrowKind,
+    /// Routed polyline in layout coordinates from source border to target
+    /// border: first point equals `from`, last point equals `to`. Seam
+    /// placeholder: the v0 single straight segment.
+    pub route: Vec<Point>,
+    /// Placement box for `label` in layout coordinates, when present. Seam
+    /// placeholder: unmeasured v0 midpoint box.
+    pub label_rect: Option<Rect>,
+    /// Placement box for `from_card` in layout coordinates, when present.
+    /// Seam placeholder: unmeasured v0 offset box.
+    pub from_card_rect: Option<Rect>,
+    /// Placement box for `to_card` in layout coordinates, when present.
+    /// Seam placeholder: unmeasured v0 offset box.
+    pub to_card_rect: Option<Rect>,
 }
 
 pub struct Layout {
@@ -235,6 +351,8 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
             name: e.name.clone(),
             members,
             rect: Rect { x: 0.0, y: 0.0, w, h },
+            // Seam placeholder: compartment layout is not implemented yet.
+            compartments: [],
         })
         i += 1u64
     }
@@ -256,6 +374,14 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
                 label: fascia.core.ir.clone_opt_str(r.label),
                 from_card: fascia.core.ir.clone_opt_str(r.left_card),
                 to_card: fascia.core.ir.clone_opt_str(r.right_card),
+                relation_kind: r.kind,
+                // Seam placeholder: v0 painter draws a solid triangle on every edge.
+                arrow_kind: ArrowKind.Triangle,
+                // Filled in after endpoint clipping below.
+                route: [],
+                label_rect: .None,
+                from_card_rect: .None,
+                to_card_rect: .None,
             })
         }
     }
@@ -371,7 +497,8 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
     }
     let total_h = if layer_count > 0u64 { y_cursor - ROW_GAP } else { 0.0 }
 
-    // Clip each edge to the borders of its endpoint boxes.
+    // Clip each edge to the borders of its endpoint boxes and record the v0
+    // straight route and unmeasured label/card placement placeholders.
     for e in mut edges {
         let a = nodes[e.from_ix].rect
         let b = nodes[e.to_ix].rect
@@ -379,6 +506,21 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
         let cb = Rect.center(b)
         e.from = border_point(a, ca, cb)
         e.to = border_point(b, cb, ca)
+        e.route = []
+        e.route.push(e.from)
+        e.route.push(e.to)
+        let mid_x = (e.from.x + e.to.x) / 2.0
+        let mid_y = (e.from.y + e.to.y) / 2.0
+        if e.label is .Some(_) {
+            // Placeholder: unmeasured box mirroring the v0 painter position.
+            e.label_rect = .Some(Rect { x: mid_x + 8.0, y: mid_y - 8.0, w: 220.0, h: 18.0 })
+        }
+        if e.from_card is .Some(_) {
+            e.from_card_rect = .Some(Rect { x: e.from.x + 8.0, y: e.from.y + 4.0, w: 60.0, h: 16.0 })
+        }
+        if e.to_card is .Some(_) {
+            e.to_card_rect = .Some(Rect { x: e.to.x + 8.0, y: e.to.y - 20.0, w: 60.0, h: 16.0 })
+        }
     }
 
     Layout { nodes, edges, bounds: Rect { x: 0.0, y: 0.0, w: widest, h: total_h } }

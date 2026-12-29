@@ -1,0 +1,5 @@
+@startuml
+skinparam shadowing false
+class Broken <<entity
+note "floating" as N1
+@enduml

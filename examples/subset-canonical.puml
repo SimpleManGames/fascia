@@ -1,0 +1,20 @@
+@startuml
+' auth subsystem
+package auth <<layer>> as auth_pkg {
+  class Session <<entity>> as session {
+    +id: SessionId
+    +{static} counter: int
+    +{abstract} expire(): ()
+  }
+  namespace internal <<infra>> {
+    class Token <<entity>> {
+      ~tokenId: str
+    }
+  }
+  note right of session : In memory only
+  note bottom of auth
+    render-only
+  end note
+}
+session "1" o-- "*" auth.internal.Token : issues
+@enduml

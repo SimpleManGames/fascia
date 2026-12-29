@@ -16,6 +16,10 @@ pub const COL_GAP: f64 = 44.0
 /// Font sizes the measured layout targets (matches the painter fonts).
 pub const NAME_FONT_SIZE: f64 = 14.0
 pub const MEMBER_FONT_SIZE: f64 = 12.0
+/// Maximum measured content width before text wraps inside a compartment.
+pub const MAX_CONTENT_W: f64 = 480.0
+/// Horizontal clearance for a routed edge detouring around node interiors.
+pub const ROUTE_GUTTER: f64 = 24.0
 
 @derive(Copy, Eq, Show)
 pub struct Point {
@@ -56,16 +60,70 @@ pub fn measure_text(text: str, font_size: f64) -> TextMetrics {
     }
 }
 
-/// Wrap `text` to fit `max_width` at `font_size`. Seam placeholder: returns
-/// the whole text as one unwrapped line until M2 wrapping lands.
+/// Wrap `text` to fit `max_width` at `font_size`. Explicit `\n` line breaks are
+/// preserved; long words are hard-wrapped by character so each line measures
+/// at most `max_width`.
 pub fn wrap_text(text: str, max_width: f64, font_size: f64) -> Vec<str> {
     let out: Vec<str> = []
-    if measure_text(text, font_size).width > max_width {
-        // Placeholder: long lines are not wrapped yet.
-        out.push(text.clone())
+    let paragraphs = text.lines()
+    for paragraph in paragraphs {
+        let wrapped = wrap_paragraph(paragraph, max_width, font_size)
+        for line in wrapped {
+            out.push(line.clone())
+        }
+    }
+    if out.len() == 0u64 {
+        out.push("")
+    }
+    out
+}
+
+fn wrap_paragraph(paragraph: str, max_width: f64, font_size: f64) -> Vec<str> {
+    let out: Vec<str> = []
+    if paragraph.len() == 0u64 {
+        out.push("")
         return out
     }
-    out.push(text.clone())
+    let words = paragraph.split(" ")
+    let current = ""
+    for word in words {
+        if word.len() == 0u64 {
+            continue
+        }
+        if current.len() > 0u64 {
+            let joined = "${current} ${word}"
+            if measure_text(joined, font_size).width <= max_width {
+                current = joined
+                continue
+            }
+            out.push(current.clone())
+            current = ""
+        }
+        if measure_text(word, font_size).width <= max_width {
+            current = word.clone()
+            continue
+        }
+        // A single word wider than the limit: hard-wrap by characters.
+        let chars = word.chars()
+        for c in chars {
+            let candidate = current.clone()
+            candidate.push_scalar(c)
+            if current.len() == 0u64 || measure_text(candidate, font_size).width <= max_width {
+                current = candidate
+            } else {
+                out.push(current.clone())
+                let fresh = ""
+                fresh.push_scalar(c)
+                current = fresh
+            }
+        }
+    }
+    if current.len() > 0u64 {
+        out.push(current.clone())
+    }
+    if out.len() == 0u64 {
+        out.push("")
+    }
     out
 }
 
@@ -113,18 +171,18 @@ pub struct NodeBox {
     pub members: Vec<str>,
     /// Final rectangle after layer/column assignment.
     pub rect: Rect,
-    /// Measured name / fields / methods compartments. Intended contract: three
-    /// compartments in order `.Name`, `.Fields`, `.Methods` (empty ones have
-    /// no lines and zero height), each with wrapped `lines` and a measured
-    /// `rect` relative to this box's `rect` origin. Seam placeholder: empty.
+    /// Measured name / fields / methods compartments, always three entries in
+    /// order `.Name`, `.Fields`, `.Methods` (empty ones have no lines and zero
+    /// height), each with wrapped `lines` and a measured `rect` relative to
+    /// this box's `rect` origin.
     pub compartments: Vec<Compartment>,
 }
 
-/// Arrowhead glyph kind at an edge's head. Intended mapping from relation
-/// kind: Extension/Realization -> `.Triangle` (hollow triangle), Aggregation
-/// -> `.Diamond` (hollow diamond), Composition -> `.FilledDiamond`,
-/// Dependency -> `.Open`, Association -> `.Open` when the arrow has a head
-/// (`--` -> `.None`). Seam placeholder: `.Triangle` for every edge.
+/// Arrowhead glyph kind at an edge's head. Mapping from relation kind:
+/// Extension/Realization -> `.Triangle` (hollow triangle), Aggregation ->
+/// `.Diamond` (hollow diamond), Composition -> `.FilledDiamond`, Dependency
+/// -> `.Open`, Association -> `.Open` when the arrow has a head (`--` ->
+/// `.None`).
 @derive(Copy, Eq, Show)
 pub enum ArrowKind {
     /// No arrowhead (plain line).
@@ -151,22 +209,18 @@ pub struct Edge {
     pub to_card: Option<str>,
     /// Semantic relation kind copied from the IR.
     pub relation_kind: fascia.core.ir.RelationKind,
-    /// Arrowhead glyph kind for this edge (see `ArrowKind`). Seam placeholder:
-    /// always `.Triangle` (the v0 painter behaviour), not yet derived from
-    /// `relation_kind` / `arrow`.
+    /// Arrowhead glyph kind for this edge, derived from `relation_kind` and
+    /// `arrow` (see `ArrowKind`).
     pub arrow_kind: ArrowKind,
     /// Routed polyline in layout coordinates from source border to target
-    /// border: first point equals `from`, last point equals `to`. Seam
-    /// placeholder: the v0 single straight segment.
+    /// border: first point equals `from`, last point equals `to`, and it avoids
+    /// the interiors of non-endpoint node boxes.
     pub route: Vec<Point>,
-    /// Placement box for `label` in layout coordinates, when present. Seam
-    /// placeholder: unmeasured v0 midpoint box.
+    /// Measured placement box for `label` in layout coordinates, when present.
     pub label_rect: Option<Rect>,
-    /// Placement box for `from_card` in layout coordinates, when present.
-    /// Seam placeholder: unmeasured v0 offset box.
+    /// Measured placement box for `from_card` in layout coordinates, when present.
     pub from_card_rect: Option<Rect>,
-    /// Placement box for `to_card` in layout coordinates, when present.
-    /// Seam placeholder: unmeasured v0 offset box.
+    /// Measured placement box for `to_card` in layout coordinates, when present.
     pub to_card_rect: Option<Rect>,
 }
 
@@ -185,17 +239,144 @@ fn maxf(a: f64, b: f64) -> f64 {
     if a > b { a } else { b }
 }
 
-fn node_size(name: str, members: Vec<str>) -> (f64, f64) {
-    let max_chars: u64 = name.len()
+fn minf(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+fn node_geometry(name: str, members: Vec<fascia.core.ir.Member>) -> (Vec<Compartment>, f64, f64) {
+    let natural_w = measure_text(name, NAME_FONT_SIZE).width
     for m in members {
-        if m.len() > max_chars {
-            max_chars = m.len()
+        let w = measure_text(m.text, MEMBER_FONT_SIZE).width
+        if w > natural_w {
+            natural_w = w
         }
     }
-    let w = maxf(MIN_W, 2.0 * PAD_X + max_chars.to_f64() * CHAR_W)
-    let rows: u64 = if members.len() == 0u64 { 1u64 } else { members.len() }
-    let h = HEADER_H + rows.to_f64() * MEMBER_H + BOTTOM_PAD
-    (w, h)
+    let min_content_w = MIN_W - 2.0 * PAD_X
+    let content_w = maxf(min_content_w, minf(MAX_CONTENT_W, natural_w))
+
+    let name_lines = wrap_text(name, content_w, NAME_FONT_SIZE)
+    let fields_lines: Vec<str> = []
+    let methods_lines: Vec<str> = []
+    for m in members {
+        let wrapped = wrap_text(m.text, content_w, MEMBER_FONT_SIZE)
+        if m.kind == .Field {
+            for line in wrapped {
+                fields_lines.push(line.clone())
+            }
+        } else {
+            for line in wrapped {
+                methods_lines.push(line.clone())
+            }
+        }
+    }
+
+    let name_h = name_lines.len().to_f64() * HEADER_H
+    let fields_h = fields_lines.len().to_f64() * MEMBER_H
+    let methods_h = methods_lines.len().to_f64() * MEMBER_H
+
+    let compartments: Vec<Compartment> = []
+    compartments.push(Compartment {
+        kind: .Name,
+        lines: name_lines,
+        rect: Rect { x: PAD_X, y: 0.0, w: content_w, h: name_h },
+    })
+    compartments.push(Compartment {
+        kind: .Fields,
+        lines: fields_lines,
+        rect: Rect { x: PAD_X, y: name_h, w: content_w, h: fields_h },
+    })
+    compartments.push(Compartment {
+        kind: .Methods,
+        lines: methods_lines,
+        rect: Rect { x: PAD_X, y: name_h + fields_h, w: content_w, h: methods_h },
+    })
+
+    let w = 2.0 * PAD_X + content_w
+    let h = name_h + fields_h + methods_h + BOTTOM_PAD
+    (compartments, w, h)
+}
+
+fn arrow_kind_for(kind: fascia.core.ir.RelationKind, arrow: str) -> ArrowKind {
+    match kind {
+        .Extension => ArrowKind.Triangle,
+        .Realization => ArrowKind.Triangle,
+        .Aggregation => ArrowKind.Diamond,
+        .Composition => ArrowKind.FilledDiamond,
+        .Dependency => ArrowKind.Open,
+        .Association => if arrow == "--" { ArrowKind.None } else { ArrowKind.Open },
+    }
+}
+
+fn text_box_size(text: str, font_size: f64, pad_x: f64, pad_y: f64) -> (f64, f64) {
+    let m = measure_text(text, font_size)
+    (m.width + 2.0 * pad_x, m.height + 2.0 * pad_y)
+}
+
+/// True when segment `a`–`b` passes through the strict interior of `r`;
+/// touching only the border does not count.
+fn route_segment_hits_interior(a: Point, b: Point, r: Rect) -> bool {
+    let x0 = r.x + 0.5
+    let x1 = r.x + r.w - 0.5
+    let y0 = r.y + 0.5
+    let y1 = r.y + r.h - 0.5
+    if x1 <= x0 || y1 <= y0 {
+        return false
+    }
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let t0: f64 = 0.0
+    let t1: f64 = 1.0
+    if absf(dx) < 1.0e-9 {
+        if a.x <= x0 || a.x >= x1 {
+            return false
+        }
+    } else {
+        let ta = (x0 - a.x) / dx
+        let tb = (x1 - a.x) / dx
+        let lo = if ta < tb { ta } else { tb }
+        let hi = if ta < tb { tb } else { ta }
+        if lo > t0 { t0 = lo }
+        if hi < t1 { t1 = hi }
+        if t0 > t1 { return false }
+    }
+    if absf(dy) < 1.0e-9 {
+        if a.y <= y0 || a.y >= y1 {
+            return false
+        }
+    } else {
+        let ta = (y0 - a.y) / dy
+        let tb = (y1 - a.y) / dy
+        let lo = if ta < tb { ta } else { tb }
+        let hi = if ta < tb { tb } else { ta }
+        if lo > t0 { t0 = lo }
+        if hi < t1 { t1 = hi }
+        if t0 > t1 { return false }
+    }
+    t1 - t0 > 1.0e-6
+}
+
+fn route_is_clear(
+    points: Vec<Point>,
+    nodes: Vec<NodeBox>,
+    from_ix: u64,
+    to_ix: u64,
+) -> bool {
+    let si: u64 = 0u64
+    while si + 1u64 < points.len() {
+        let p0 = points[si]
+        let p1 = points[si + 1u64]
+        let ni: u64 = 0u64
+        while ni < nodes.len() {
+            if ni != from_ix && ni != to_ix {
+                if route_segment_hits_interior(p0, p1, nodes[ni].rect) {
+                    return false
+                }
+            }
+            ni += 1u64
+        }
+        si += 1u64
+    }
+    true
 }
 
 /// Point on `r`'s border in the direction of `toward` from its `center`.
@@ -344,15 +525,14 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
         for m in e.members {
             members.push(m.text.clone())
         }
-        let (w, h) = node_size(e.name, members)
+        let (compartments, w, h) = node_geometry(e.name, e.members)
         nodes.push(NodeBox {
             id: e.id.clone(),
             kind: e.kind,
             name: e.name.clone(),
             members,
             rect: Rect { x: 0.0, y: 0.0, w, h },
-            // Seam placeholder: compartment layout is not implemented yet.
-            compartments: [],
+            compartments,
         })
         i += 1u64
     }
@@ -365,6 +545,7 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
         let from = fascia.core.ir.Document.find_element_index(doc, r.left)
         let to = fascia.core.ir.Document.find_element_index(doc, r.right)
         if from is .Some(fi) && to is .Some(ti) {
+            let arrow_kind = arrow_kind_for(r.kind, r.arrow)
             edges.push(Edge {
                 from_ix: fi,
                 to_ix: ti,
@@ -375,8 +556,7 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
                 from_card: fascia.core.ir.clone_opt_str(r.left_card),
                 to_card: fascia.core.ir.clone_opt_str(r.right_card),
                 relation_kind: r.kind,
-                // Seam placeholder: v0 painter draws a solid triangle on every edge.
-                arrow_kind: ArrowKind.Triangle,
+                arrow_kind,
                 // Filled in after endpoint clipping below.
                 route: [],
                 label_rect: .None,
@@ -497,8 +677,9 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
     }
     let total_h = if layer_count > 0u64 { y_cursor - ROW_GAP } else { 0.0 }
 
-    // Clip each edge to the borders of its endpoint boxes and record the v0
-    // straight route and unmeasured label/card placement placeholders.
+    // Clip each edge to the borders of its endpoint boxes, route it around
+    // non-endpoint nodes, and place its measured label/multiplicity boxes.
+    let gutter = widest + ROUTE_GUTTER
     for e in mut edges {
         let a = nodes[e.from_ix].rect
         let b = nodes[e.to_ix].rect
@@ -506,20 +687,49 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
         let cb = Rect.center(b)
         e.from = border_point(a, ca, cb)
         e.to = border_point(b, cb, ca)
-        e.route = []
-        e.route.push(e.from)
-        e.route.push(e.to)
+
+        let straight: Vec<Point> = []
+        straight.push(e.from)
+        straight.push(e.to)
+        if route_is_clear(straight, nodes, e.from_ix, e.to_ix) {
+            e.route = straight
+        } else {
+            let detour: Vec<Point> = []
+            detour.push(e.from)
+            detour.push(Point { x: gutter, y: e.from.y })
+            detour.push(Point { x: gutter, y: e.to.y })
+            detour.push(e.to)
+            e.route = detour
+        }
+
         let mid_x = (e.from.x + e.to.x) / 2.0
         let mid_y = (e.from.y + e.to.y) / 2.0
-        if e.label is .Some(_) {
-            // Placeholder: unmeasured box mirroring the v0 painter position.
-            e.label_rect = .Some(Rect { x: mid_x + 8.0, y: mid_y - 8.0, w: 220.0, h: 18.0 })
+
+        let label = fascia.core.ir.clone_opt_str(e.label)
+        match label {
+            .Some(text) => {
+                let (w, h) = text_box_size(text, MEMBER_FONT_SIZE, 4.0, 3.0)
+                e.label_rect = .Some(Rect { x: mid_x + 8.0, y: mid_y - h / 2.0, w, h })
+            }
+            .None => e.label_rect = .None,
         }
-        if e.from_card is .Some(_) {
-            e.from_card_rect = .Some(Rect { x: e.from.x + 8.0, y: e.from.y + 4.0, w: 60.0, h: 16.0 })
+
+        let from_card = fascia.core.ir.clone_opt_str(e.from_card)
+        match from_card {
+            .Some(text) => {
+                let (w, h) = text_box_size(text, MEMBER_FONT_SIZE, 4.0, 2.0)
+                e.from_card_rect = .Some(Rect { x: e.from.x + 8.0, y: e.from.y + 4.0, w, h })
+            }
+            .None => e.from_card_rect = .None,
         }
-        if e.to_card is .Some(_) {
-            e.to_card_rect = .Some(Rect { x: e.to.x + 8.0, y: e.to.y - 20.0, w: 60.0, h: 16.0 })
+
+        let to_card = fascia.core.ir.clone_opt_str(e.to_card)
+        match to_card {
+            .Some(text) => {
+                let (w, h) = text_box_size(text, MEMBER_FONT_SIZE, 4.0, 2.0)
+                e.to_card_rect = .Some(Rect { x: e.to.x + 8.0, y: e.to.y - h - 4.0, w, h })
+            }
+            .None => e.to_card_rect = .None,
         }
     }
 

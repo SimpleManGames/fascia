@@ -97,6 +97,124 @@ fn border_point(r: Rect, center: Point, toward: Point) -> Point {
     Point { x: center.x + dx * t, y: center.y + dy * t }
 }
 
+/// Mark edges that close a cycle as reversed so ranking sees a DAG. A
+/// deterministic depth-first search in document order finds back edges; every
+/// such edge is reversed for ranking only (the drawn edge keeps its original
+/// direction). Reversing all DFS back edges always leaves an acyclic graph.
+priv fn reverse_back_edges(edges: Vec<Edge>, n: u64) -> Vec<bool> {
+    let reversed: Vec<bool> = Vec.filled(edges.len(), false)
+    let adj: Vec<Vec<u64>> = []
+    let v: u64 = 0u64
+    while v < n {
+        adj.push(Vec.new<u64>())
+        v += 1u64
+    }
+    let ei: u64 = 0u64
+    while ei < edges.len() {
+        if edges[ei].from_ix != edges[ei].to_ix {
+            adj[edges[ei].from_ix].push(ei)
+        }
+        ei += 1u64
+    }
+
+    // 0 = unseen, 1 = on the active DFS stack, 2 = finished.
+    let color: Vec<u64> = Vec.filled(n, 0u64)
+    let cursor: Vec<u64> = Vec.filled(n, 0u64)
+    let stack: Vec<u64> = []
+    let root: u64 = 0u64
+    while root < n {
+        if color[root] == 0u64 {
+            color[root] = 1u64
+            stack.push(root)
+            while stack.len() > 0u64 {
+                let u = stack[stack.len() - 1u64]
+                if cursor[u] < adj[u].len() {
+                    let eix = adj[u][cursor[u]]
+                    cursor[u] += 1u64
+                    let target = edges[eix].to_ix
+                    if color[target] == 0u64 {
+                        color[target] = 1u64
+                        stack.push(target)
+                    } else if color[target] == 1u64 {
+                        reversed[eix] = true
+                    }
+                } else {
+                    color[u] = 2u64
+                    stack.truncate(stack.len() - 1u64)
+                }
+            }
+        }
+        root += 1u64
+    }
+    reversed
+}
+
+/// Barycenter sweep for one layer: sort nodes by the average position of
+/// their neighbours in `neighbor_layer`, keeping current order on ties or
+/// when a node has no neighbour there.
+priv fn reorder_layer(
+    mut layer_nodes: Vec<Vec<u64>>,
+    l: u64,
+    neighbor_layer: u64,
+    edges: Vec<Edge>,
+    layers: Vec<u64>,
+    mut pos: Vec<u64>,
+) {
+    let keys: Vec<f64> = []
+    let p: u64 = 0u64
+    while p < layer_nodes[l].len() {
+        let u = layer_nodes[l][p]
+        let sum: f64 = 0.0
+        let count: u64 = 0u64
+        let ei: u64 = 0u64
+        while ei < edges.len() {
+            let from_ix = edges[ei].from_ix
+            let to_ix = edges[ei].to_ix
+            if from_ix != to_ix {
+                let found = false
+                let v: u64 = 0u64
+                if from_ix == u {
+                    found = true
+                    v = to_ix
+                } else if to_ix == u {
+                    found = true
+                    v = from_ix
+                }
+                if found && layers[v] == neighbor_layer {
+                    sum += pos[v].to_f64()
+                    count += 1u64
+                }
+            }
+            ei += 1u64
+        }
+        let key = if count > 0u64 { sum / count.to_f64() } else { p.to_f64() }
+        keys.push(key)
+        p += 1u64
+    }
+
+    // Stable insertion sort by key; deterministic and avoids hash/random ties.
+    let i: u64 = 1u64
+    while i < layer_nodes[l].len() {
+        let u = layer_nodes[l][i]
+        let key = keys[i]
+        let j: u64 = i
+        while j > 0u64 && key < keys[j - 1u64] {
+            layer_nodes[l][j] = layer_nodes[l][j - 1u64]
+            keys[j] = keys[j - 1u64]
+            j -= 1u64
+        }
+        layer_nodes[l][j] = u
+        keys[j] = key
+        i += 1u64
+    }
+
+    let p2: u64 = 0u64
+    while p2 < layer_nodes[l].len() {
+        pos[layer_nodes[l][p2]] = p2
+        p2 += 1u64
+    }
+}
+
 /// Lay out all elements in document order. Deterministic: same document in,
 /// same geometry out (no hashing, randomness or clock use).
 pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
@@ -142,42 +260,94 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
         }
     }
 
-    // Longest-path ranking; bounded by `n` passes so cycles cannot loop forever.
+    // 1. Cycle breaking: reverse DFS back edges for ranking only.
+    let reversed = reverse_back_edges(edges, n)
+
+    // 2. Ranking: longest path on the acyclic effective graph. Bounded by `n`
+    // passes; the reversed back edges guarantee convergence within that bound.
     let layers: Vec<u64> = Vec.filled(n, 0u64)
     let pass: u64 = 0u64
     let changed = true
     while pass < n && changed {
         changed = false
-        for e in edges {
-            let want = layers[e.from_ix] + 1u64
-            if layers[e.to_ix] < want {
-                layers[e.to_ix] = want
-                changed = true
+        let ei: u64 = 0u64
+        while ei < edges.len() {
+            let from_ix = edges[ei].from_ix
+            let to_ix = edges[ei].to_ix
+            if from_ix != to_ix {
+                let a = if reversed[ei] { to_ix } else { from_ix }
+                let b = if reversed[ei] { from_ix } else { to_ix }
+                let want = layers[a] + 1u64
+                if layers[b] < want {
+                    layers[b] = want
+                    changed = true
+                }
             }
+            ei += 1u64
         }
         pass += 1u64
     }
-    let layer_count: u64 = 1u64
+    let layer_count: u64 = 0u64
     for l in layers {
         if l + 1u64 > layer_count {
             layer_count = l + 1u64
         }
     }
 
-    let row_w: Vec<f64> = Vec.filled(layer_count, 0.0)
-    let row_h: Vec<f64> = Vec.filled(layer_count, 0.0)
-    let row_count: Vec<u64> = Vec.filled(layer_count, 0u64)
+    // 3. Ordering: initial document order per layer, then barycenter sweeps.
+    let layer_nodes: Vec<Vec<u64>> = []
+    let l0: u64 = 0u64
+    while l0 < layer_count {
+        layer_nodes.push(Vec.new<u64>())
+        l0 += 1u64
+    }
     let i2: u64 = 0u64
     while i2 < n {
-        let l = layers[i2]
-        let w = nodes[i2].rect.w
-        if row_count[l] > 0u64 {
-            row_w[l] += COL_GAP
-        }
-        row_w[l] += w
-        row_h[l] = maxf(row_h[l], nodes[i2].rect.h)
-        row_count[l] += 1u64
+        layer_nodes[layers[i2]].push(i2)
         i2 += 1u64
+    }
+    let pos: Vec<u64> = Vec.filled(n, 0u64)
+    let l1: u64 = 0u64
+    while l1 < layer_count {
+        let p: u64 = 0u64
+        while p < layer_nodes[l1].len() {
+            pos[layer_nodes[l1][p]] = p
+            p += 1u64
+        }
+        l1 += 1u64
+    }
+    let sweep: u64 = 0u64
+    while sweep < 4u64 && layer_count > 1u64 {
+        let down: u64 = 1u64
+        while down < layer_count {
+            reorder_layer(mut layer_nodes, down, down - 1u64, edges, layers, mut pos)
+            down += 1u64
+        }
+        let up: u64 = layer_count - 1u64
+        while up > 0u64 {
+            up -= 1u64
+            reorder_layer(mut layer_nodes, up, up + 1u64, edges, layers, mut pos)
+        }
+        sweep += 1u64
+    }
+
+    // 4. Coordinate assignment: layered rows separated by ROW_GAP, each row
+    // packed left-to-right with COL_GAP and centred against the widest row.
+    let row_w: Vec<f64> = Vec.filled(layer_count, 0.0)
+    let row_h: Vec<f64> = Vec.filled(layer_count, 0.0)
+    let l2: u64 = 0u64
+    while l2 < layer_count {
+        let p2: u64 = 0u64
+        while p2 < layer_nodes[l2].len() {
+            let u = layer_nodes[l2][p2]
+            if p2 > 0u64 {
+                row_w[l2] += COL_GAP
+            }
+            row_w[l2] += nodes[u].rect.w
+            row_h[l2] = maxf(row_h[l2], nodes[u].rect.h)
+            p2 += 1u64
+        }
+        l2 += 1u64
     }
     let widest: f64 = 0.0
     for w in row_w {
@@ -185,20 +355,19 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
     }
 
     let y_cursor: f64 = 0.0
-    let l: u64 = 0u64
-    while l < layer_count {
-        let x_cursor = (widest - row_w[l]) / 2.0
-        let i3: u64 = 0u64
-        while i3 < n {
-            if layers[i3] == l {
-                nodes[i3].rect.x = x_cursor
-                nodes[i3].rect.y = y_cursor
-                x_cursor += nodes[i3].rect.w + COL_GAP
-            }
-            i3 += 1u64
+    let l3: u64 = 0u64
+    while l3 < layer_count {
+        let x_cursor = (widest - row_w[l3]) / 2.0
+        let p3: u64 = 0u64
+        while p3 < layer_nodes[l3].len() {
+            let u = layer_nodes[l3][p3]
+            nodes[u].rect.x = x_cursor
+            nodes[u].rect.y = y_cursor
+            x_cursor += nodes[u].rect.w + COL_GAP
+            p3 += 1u64
         }
-        y_cursor += row_h[l] + ROW_GAP
-        l += 1u64
+        y_cursor += row_h[l3] + ROW_GAP
+        l3 += 1u64
     }
     let total_h = if layer_count > 0u64 { y_cursor - ROW_GAP } else { 0.0 }
 

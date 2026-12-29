@@ -50,9 +50,9 @@ pub fn main() -> u8 {
                     fascia.app.draw(w, s, mut v)
                 },
                 |mut s: fascia.app.AppState, move msg: fascia.app.Msg, mut cmds: ui.Cmds<fascia.app.Msg>| {
-                    match move msg {
-                        .Quit => cmds.quit(),
+                    match msg {
                         .Poll => fascia.app.poll_reload(mut s, mut w, mut batch),
+                        _ => fascia.app.update(mut s, msg, mut cmds),
                     }
                 },
             )

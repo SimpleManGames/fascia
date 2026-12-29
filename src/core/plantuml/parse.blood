@@ -42,7 +42,27 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
         let trimmed = clean.trim()
 
         if in_el {
-            if trimmed == "}" {
+            if trimmed == "@enduml" {
+                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: el_line, severity: .Error, message: "unclosed element block" })
+                doc.items.push(fascia.core.ir.Item.Element(make_element(
+                    el_kind,
+                    el_name,
+                    el_alias,
+                    el_stereotypes,
+                    el_package_path,
+                    el_qualified_name,
+                    el_members,
+                    el_line,
+                )))
+                in_el = false
+                ended = true
+                el_name = ""
+                el_alias = .None
+                el_stereotypes = []
+                el_package_path = []
+                el_qualified_name = ""
+                el_members = []
+            } else if trimmed == "}" {
                 doc.items.push(fascia.core.ir.Item.Element(make_element(
                     el_kind,
                     el_name,
@@ -64,7 +84,14 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
                 el_members.push(classify_member(trimmed))
             }
         } else if in_note {
-            if trimmed == "end note" {
+            if trimmed == "@enduml" {
+                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: note_line, severity: .Error, message: "unclosed note block" })
+                doc.items.push(fascia.core.ir.Item.Note(make_note(note_pos, note_target, note_lines, true, note_line)))
+                in_note = false
+                ended = true
+                note_target = ""
+                note_lines = []
+            } else if trimmed == "end note" {
                 doc.items.push(fascia.core.ir.Item.Note(make_note(note_pos, note_target, note_lines, true, note_line)))
                 in_note = false
                 note_target = ""

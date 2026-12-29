@@ -62,3 +62,514 @@ test "raw comment blank and opaque lines inside packages emit verbatim without r
     let emitted = emit_document(doc)
     assert emitted == text
 }
+
+priv fn raw_texts(doc: fascia.core.ir.Document) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in doc.items {
+        if item is .Raw(raw) {
+            out.push(raw.text.clone())
+        }
+    }
+    out
+}
+
+priv fn opaque_texts(doc: fascia.core.ir.Document) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in doc.items {
+        if item is .Raw(raw) {
+            if raw.kind == .Opaque {
+                out.push(raw.text.clone())
+            }
+        }
+    }
+    out
+}
+
+priv fn str_lists_equal(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn member_classified(
+    m: fascia.core.ir.Member,
+    text: str,
+    visibility: Option<fascia.core.ir.MemberVisibility>,
+    kind: fascia.core.ir.MemberKind,
+    is_static: bool,
+    is_abstract: bool,
+) -> bool {
+    let vis_ok = match (m.visibility, visibility) {
+        (.Some(actual), .Some(want)) => actual == want,
+        (.None, .None) => true,
+        _ => false,
+    }
+    vis_ok && m.text == text && m.kind == kind && m.is_static == is_static && m.is_abstract == is_abstract
+}
+
+priv fn opt_str_tag(value: Option<str>) -> str {
+    match value {
+        .Some(s) => "some:${s}",
+        .None => "none",
+    }
+}
+
+priv fn visibility_tag(vis: fascia.core.ir.MemberVisibility) -> str {
+    match vis {
+        .Public => "public",
+        .Protected => "protected",
+        .PackagePrivate => "package",
+        .Private => "private",
+    }
+}
+
+priv fn member_visibility_tag(value: Option<fascia.core.ir.MemberVisibility>) -> str {
+    match value {
+        .Some(vis) => visibility_tag(vis),
+        .None => "none",
+    }
+}
+
+priv fn member_kind_tag(kind: fascia.core.ir.MemberKind) -> str {
+    match kind {
+        .Field => "field",
+        .Method => "method",
+    }
+}
+
+priv fn relation_kind_tag(kind: fascia.core.ir.RelationKind) -> str {
+    match kind {
+        .Association => "association",
+        .Dependency => "dependency",
+        .Aggregation => "aggregation",
+        .Composition => "composition",
+        .Extension => "extension",
+        .Realization => "realization",
+    }
+}
+
+priv fn note_position_tag(position: fascia.core.ir.NotePosition) -> str {
+    match position {
+        .Left => "left",
+        .Right => "right",
+        .Top => "top",
+        .Bottom => "bottom",
+    }
+}
+
+priv fn raw_kind_tag(kind: fascia.core.ir.RawKind) -> str {
+    match kind {
+        .Blank => "blank",
+        .Comment => "comment",
+        .Opaque => "opaque",
+    }
+}
+
+/// Line-number-free description of the document's IR semantics, used to compare
+/// a document before and after canonical emission.
+priv fn semantic_fingerprint(doc: fascia.core.ir.Document) -> str {
+    let out = ""
+    for item in doc.items {
+        match item {
+            .Element(e) => {
+                out.push("element|")
+                out.push(e.kind.keyword())
+                out.push("|name=")
+                out.push(e.name)
+                out.push("|id=")
+                out.push(e.id)
+                out.push("|qname=")
+                out.push(e.qualified_name)
+                out.push("|alias=")
+                out.push(opt_str_tag(e.alias))
+                out.push("|path=")
+                for p in e.package_path {
+                    out.push(p)
+                    out.push(".")
+                }
+                out.push("|stereotypes=")
+                for s in e.stereotypes {
+                    out.push("<<")
+                    out.push(s)
+                    out.push(">>")
+                }
+                out.push("|members=")
+                for m in e.members {
+                    out.push("[")
+                    out.push(m.text)
+                    out.push("|vis=")
+                    out.push(member_visibility_tag(m.visibility))
+                    out.push("|kind=")
+                    out.push(member_kind_tag(m.kind))
+                    out.push("|static=")
+                    if m.is_static {
+                        out.push("true")
+                    } else {
+                        out.push("false")
+                    }
+                    out.push("|abstract=")
+                    if m.is_abstract {
+                        out.push("true")
+                    } else {
+                        out.push("false")
+                    }
+                    out.push("]")
+                }
+                out.push("\n")
+            }
+            .PackageStart(p) => {
+                out.push("package|")
+                out.push(p.kind.keyword())
+                out.push("|name=")
+                out.push(p.name)
+                out.push("|id=")
+                out.push(p.id)
+                out.push("|qname=")
+                out.push(p.qualified_name)
+                out.push("|alias=")
+                out.push(opt_str_tag(p.alias))
+                out.push("|stereotypes=")
+                for s in p.stereotypes {
+                    out.push("<<")
+                    out.push(s)
+                    out.push(">>")
+                }
+                out.push("\n")
+            }
+            .PackageEnd(_) => out.push("package-end\n"),
+            .Relation(r) => {
+                out.push("relation|")
+                out.push(r.left)
+                out.push("|left-card=")
+                out.push(opt_str_tag(r.left_card))
+                out.push("|arrow=")
+                out.push(r.arrow)
+                out.push("|kind=")
+                out.push(relation_kind_tag(r.kind))
+                out.push("|right-card=")
+                out.push(opt_str_tag(r.right_card))
+                out.push("|right=")
+                out.push(r.right)
+                out.push("|label=")
+                out.push(opt_str_tag(r.label))
+                out.push("\n")
+            }
+            .Note(n) => {
+                out.push("note|")
+                out.push(note_position_tag(n.position))
+                out.push("|target=")
+                out.push(n.target)
+                out.push("|block=")
+                if n.is_block {
+                    out.push("true")
+                } else {
+                    out.push("false")
+                }
+                out.push("|lines=")
+                for line in n.lines {
+                    out.push("[")
+                    out.push(line)
+                    out.push("]")
+                }
+                out.push("\n")
+            }
+            .Raw(raw) => {
+                out.push("raw|")
+                out.push(raw_kind_tag(raw.kind))
+                out.push("|")
+                out.push(raw.text)
+                out.push("\n")
+            }
+        }
+    }
+    out
+}
+
+test "canonical subset fixture parses cleanly with zero diagnostics and round-trips byte-identically" provide { std.sys.Host } {
+    let text = std.sys.Fs.read_text("examples/subset-canonical.puml")?
+    let doc = parse_document(text)
+    assert !fascia.core.ir.Document.has_errors(doc)
+    assert doc.diagnostics.len() == 0u64
+
+    let pkgs = fascia.core.ir.Document.packages(doc)
+    assert pkgs.len() == 2u64
+    assert pkgs[0].kind == .Package
+    assert pkgs[0].name == "auth"
+    assert pkgs[0].id == "auth_pkg"
+    assert pkgs[0].qualified_name == "auth"
+    assert pkgs[0].stereotypes.len() == 1u64
+    assert pkgs[0].stereotypes[0] == "layer"
+    if pkgs[0].alias is .Some(a) {
+        assert a == "auth_pkg"
+    } else {
+        assert false
+    }
+    assert pkgs[1].kind == .Namespace
+    assert pkgs[1].name == "internal"
+    assert pkgs[1].id == "namespace:auth.internal"
+    assert pkgs[1].qualified_name == "auth.internal"
+    assert pkgs[1].stereotypes.len() == 1u64
+    assert pkgs[1].stereotypes[0] == "infra"
+    assert pkgs[1].alias is .None
+
+    let els = fascia.core.ir.Document.elements(doc)
+    assert els.len() == 2u64
+    assert els[0].kind == .Class
+    assert els[0].name == "Session"
+    assert els[0].id == "session"
+    assert els[0].qualified_name == "auth.Session"
+    assert els[0].package_path.len() == 1u64
+    assert els[0].package_path[0] == "auth"
+    assert els[0].stereotypes.len() == 1u64
+    assert els[0].stereotypes[0] == "entity"
+    if els[0].alias is .Some(a) {
+        assert a == "session"
+    } else {
+        assert false
+    }
+    assert els[0].members.len() == 3u64
+    assert member_classified(els[0].members[0], "+id: SessionId", .Some(.Public), .Field, false, false)
+    assert member_classified(els[0].members[1], "+{static} counter: int", .Some(.Public), .Field, true, false)
+    assert member_classified(els[0].members[2], "+{abstract} expire(): ()", .Some(.Public), .Method, false, true)
+    assert els[1].kind == .Class
+    assert els[1].name == "Token"
+    assert els[1].id == "class:auth.internal.Token"
+    assert els[1].qualified_name == "auth.internal.Token"
+    assert els[1].alias is .None
+    assert els[1].package_path.len() == 2u64
+    assert els[1].package_path[0] == "auth"
+    assert els[1].package_path[1] == "internal"
+    assert els[1].stereotypes.len() == 1u64
+    assert els[1].stereotypes[0] == "entity"
+    assert els[1].members.len() == 1u64
+    assert member_classified(els[1].members[0], "~tokenId: str", .Some(.PackagePrivate), .Field, false, false)
+
+    let rels = fascia.core.ir.Document.relations(doc)
+    assert rels.len() == 1u64
+    let r = rels[0]
+    assert r.left == "session"
+    if r.left_card is .Some(c) {
+        assert c == "1"
+    } else {
+        assert false
+    }
+    assert r.arrow == "o--"
+    assert r.kind == .Aggregation
+    if r.right_card is .Some(c) {
+        assert c == "*"
+    } else {
+        assert false
+    }
+    assert r.right == "auth.internal.Token"
+    if r.label is .Some(l) {
+        assert l == "issues"
+    } else {
+        assert false
+    }
+
+    let notes = fascia.core.ir.Document.notes(doc)
+    assert notes.len() == 2u64
+    assert notes[0].position == .Right
+    assert notes[0].target == "session"
+    assert !notes[0].is_block
+    assert notes[0].lines.len() == 1u64
+    assert notes[0].lines[0] == "In memory only"
+    assert notes[1].position == .Bottom
+    assert notes[1].target == "auth"
+    assert notes[1].is_block
+    assert notes[1].lines.len() == 1u64
+    assert notes[1].lines[0] == "render-only"
+
+    assert emit_document(doc) == text
+}
+
+test "golden path fixture parses cleanly and round-trips byte-identically" provide { std.sys.Host } {
+    let text = std.sys.Fs.read_text("examples/golden-path.puml")?
+    let doc = parse_document(text)
+    assert !fascia.core.ir.Document.has_errors(doc)
+    assert doc.diagnostics.len() == 0u64
+    assert fascia.core.ir.Document.element_count(doc) == 6u64
+    assert fascia.core.ir.Document.relation_count(doc) == 6u64
+    assert fascia.core.ir.Document.packages(doc).len() == 0u64
+    assert fascia.core.ir.Document.notes(doc).len() == 0u64
+    assert emit_document(doc) == text
+}
+
+test "non-canonical subset fixture emits the canonical golden text" provide { std.sys.Host } {
+    let text = std.sys.Fs.read_text("examples/subset-noncanonical.puml")?
+    let doc = parse_document(text)
+    assert !fascia.core.ir.Document.has_errors(doc)
+    assert doc.diagnostics.len() == 0u64
+    let emitted = emit_document(doc)
+    let want = "@startuml\npackage auth <<layer>> as auth_pkg {\n  class Session <<entity>> as session {\n    +id: SessionId\n    +  kept   spacing : int\n  }\n  note bottom of auth\n    render-only\n  end note\n}\n@enduml\n"
+    assert emitted == want
+    assert doc.diagnostics.len() == 0u64
+    let second = emit_document(parse_document(emitted))
+    assert second == emitted
+}
+
+test "non-canonical subset fixture preserves IR semantics after canonicalization" provide { std.sys.Host } {
+    let text = std.sys.Fs.read_text("examples/subset-noncanonical.puml")?
+    let before = parse_document(text)
+    assert before.diagnostics.len() == 0u64
+    let canonical = emit_document(before)
+    let after = parse_document(canonical)
+    assert after.diagnostics.len() == 0u64
+    assert semantic_fingerprint(before) == semantic_fingerprint(after)
+    let canonical_golden = "@startuml\npackage auth <<layer>> as auth_pkg {\n  class Session <<entity>> as session {\n    +id: SessionId\n    +  kept   spacing : int\n  }\n  note bottom of auth\n    render-only\n  end note\n}\n@enduml\n"
+    assert canonical == canonical_golden
+    assert semantic_fingerprint(before) == semantic_fingerprint(parse_document(canonical_golden))
+}
+
+test "rejected subset fixture preserves opaque lines verbatim in order with warnings" provide { std.sys.Host } {
+    let text = std.sys.Fs.read_text("examples/subset-rejected.puml")?
+    let doc = parse_document(text)
+    assert !fascia.core.ir.Document.has_errors(doc)
+    assert fascia.core.ir.Document.element_count(doc) == 0u64
+    assert fascia.core.ir.Document.relation_count(doc) == 0u64
+    assert fascia.core.ir.Document.packages(doc).len() == 0u64
+    assert fascia.core.ir.Document.notes(doc).len() == 0u64
+
+    let expected: Vec<str> = []
+    expected.push("skinparam shadowing false")
+    expected.push("class Broken <<entity")
+    expected.push("note \"floating\" as N1")
+    assert str_lists_equal(raw_texts(doc), expected)
+    assert str_lists_equal(opaque_texts(doc), expected)
+
+    assert doc.diagnostics.len() == 3u64
+    let warning_lines: Vec<u32> = []
+    warning_lines.push(2u32)
+    warning_lines.push(3u32)
+    warning_lines.push(4u32)
+    let i: u64 = 0u64
+    while i < doc.diagnostics.len() {
+        assert doc.diagnostics[i].severity == .Warning
+        assert doc.diagnostics[i].message == "unsupported line preserved"
+        assert doc.diagnostics[i].line == warning_lines[i]
+        i += 1u64
+    }
+
+    let emitted = emit_document(doc)
+    assert emitted == text
+    let reparsed = parse_document(emitted)
+    assert str_lists_equal(raw_texts(reparsed), expected)
+    assert str_lists_equal(opaque_texts(reparsed), expected)
+    assert emit_document(reparsed) == emitted
+}
+
+test "canonical subset fixture comment survives verbatim and in order" provide { std.sys.Host } {
+    let text = std.sys.Fs.read_text("examples/subset-canonical.puml")?
+    let doc = parse_document(text)
+    assert raw_texts(doc).len() == 1u64
+    assert raw_texts(doc)[0] == "' auth subsystem"
+    if doc.items[0] is .Raw(raw) {
+        assert raw.kind == .Comment
+        assert raw.text == "' auth subsystem"
+        assert raw.line == 2u32
+    } else {
+        assert false
+    }
+    let emitted = emit_document(doc)
+    assert emitted.starts_with("@startuml\n' auth subsystem\n")
+    assert emitted == text
+    let reparsed = parse_document(emitted)
+    assert raw_texts(reparsed).len() == 1u64
+    assert raw_texts(reparsed)[0] == "' auth subsystem"
+}
+
+test "comments blank lines and opaque lines keep exact text and relative order" {
+    let text = "@startuml\n' first comment\nskinparam shadowing false\nclass A as a {\n  +x: int\n}\n\n!include other.puml\n' last comment\nnote \"floating\" as N1\n@enduml\n"
+    let doc = parse_document(text)
+    assert !fascia.core.ir.Document.has_errors(doc)
+    assert doc.diagnostics.len() == 3u64
+    let expected: Vec<str> = []
+    expected.push("' first comment")
+    expected.push("skinparam shadowing false")
+    expected.push("")
+    expected.push("!include other.puml")
+    expected.push("' last comment")
+    expected.push("note \"floating\" as N1")
+    assert str_lists_equal(raw_texts(doc), expected)
+    assert doc.diagnostics[0].severity == .Warning
+    assert doc.diagnostics[0].message == "unsupported line preserved"
+    assert doc.diagnostics[0].line == 3u32
+    assert doc.diagnostics[1].line == 8u32
+    assert doc.diagnostics[2].line == 10u32
+    let emitted = emit_document(doc)
+    assert emitted == text
+    let reparsed = parse_document(emitted)
+    assert str_lists_equal(raw_texts(reparsed), expected)
+    assert emit_document(reparsed) == emitted
+}
+
+test "property generated subset documents preserve raw lines and emit idempotently" (seed: u64, mut t: std.Tape) {
+    let source = "@startuml\n"
+    // A root element so generated relations and notes always resolve.
+    source.push("class Root as root {\n")
+    source.push("  +id: RootId\n")
+    source.push("}\n")
+    let expected_raw: Vec<str> = []
+    let opaque_count: u64 = 0u64
+    let count = t.uint_span(1u64, 10u64)
+    let i: u64 = 0u64
+    while i < count {
+        let choice = t.pick(9u64)
+        if choice == 0u64 {
+            source.push("' generated comment\n")
+            expected_raw.push("' generated comment")
+        } else if choice == 1u64 {
+            source.push("\n")
+            expected_raw.push("")
+        } else if choice == 2u64 {
+            source.push("skinparam shadowing false\n")
+            expected_raw.push("skinparam shadowing false")
+            opaque_count += 1u64
+        } else if choice == 3u64 {
+            source.push("note \"floating\" as N1\n")
+            expected_raw.push("note \"floating\" as N1")
+            opaque_count += 1u64
+        } else if choice == 4u64 {
+            source.push("class Extra <<entity>> as extra {\n")
+            source.push("  +value: int\n")
+            source.push("}\n")
+        } else if choice == 5u64 {
+            source.push("interface Port as port {\n")
+            source.push("}\n")
+        } else if choice == 6u64 {
+            source.push("root \"1\" o-- \"*\" root : holds\n")
+        } else if choice == 7u64 {
+            source.push("note right of root : generated note\n")
+        } else {
+            source.push("note bottom of root\n")
+            source.push("  block line\n")
+            source.push("end note\n")
+        }
+        i += 1u64
+    }
+    source.push("@enduml\n")
+
+    let doc = parse_document(source)
+    assert !fascia.core.ir.Document.has_errors(doc)
+    assert doc.diagnostics.len() == opaque_count
+    assert str_lists_equal(raw_texts(doc), expected_raw)
+
+    let first = emit_document(doc)
+    assert first.starts_with("@startuml\n")
+    assert first.ends_with("@enduml\n")
+    let reparsed = parse_document(first)
+    assert !fascia.core.ir.Document.has_errors(reparsed)
+    assert str_lists_equal(raw_texts(reparsed), expected_raw)
+    let second = emit_document(reparsed)
+    assert second == first
+    let third = emit_document(parse_document(second))
+    assert third == second
+}

@@ -62,58 +62,82 @@ pub enum TextFace {
     Mono,
 }
 
-/// Face-aware text metrics: intended per-character glyph advances by face,
-/// scaled by `font_size`, with block height from font metrics plus line gap.
-/// Seam placeholder: delegates to `measure_text` (uniform char-width estimate,
-/// identical results for every face) until the glyph metric model lands.
-pub fn measure_text_face(text: str, font_size: f64, face: TextFace) -> TextMetrics {
-    let _face = face
-    measure_text(text, font_size)
+fn font_ascent(font_size: f64) -> f64 {
+    font_size * 0.78
 }
 
-/// Face-aware line wrapping: intended to wrap against face-specific measured
-/// advances. Seam placeholder: ignores `face` and delegates to `wrap_text`.
+fn font_descent(font_size: f64) -> f64 {
+    font_size * 0.22
+}
+
+fn font_line_gap(font_size: f64) -> f64 {
+    font_size * 0.14
+}
+
+/// Deterministic in-house line height: ascent + descent + line gap, all scaled
+/// from `font_size`. Pure core metrics, no UI/font dependency.
+fn font_line_height(font_size: f64) -> f64 {
+    font_ascent(font_size) + font_descent(font_size) + font_line_gap(font_size)
+}
+
+fn regular_advance_em(c: u32) -> f64 {
+    // Space, digits, punctuation and narrow glyphs.
+    if c == 32u32 || c == 105u32 || c == 108u32 || c == 106u32 || c == 73u32
+        || c == 33u32 || c == 124u32 || c == 46u32 || c == 44u32 || c == 58u32
+        || c == 59u32 || c == 39u32 || c == 96u32 || c == 49u32 {
+        return 0.30
+    }
+    if c == 87u32 || c == 77u32 || c == 109u32 || c == 119u32 || c == 64u32
+        || c == 37u32 {
+        return 0.58
+    }
+    if c >= 65u32 && c <= 90u32 {
+        return 0.56
+    }
+    if c >= 48u32 && c <= 57u32 {
+        return 0.52
+    }
+    0.50
+}
+
+fn glyph_advance_em(c: u32, face: TextFace) -> f64 {
+    match face {
+        .Mono => 0.60,
+        .Regular => regular_advance_em(c),
+        .Medium => regular_advance_em(c) * 1.02,
+        .Semibold => regular_advance_em(c) * 1.08,
+    }
+}
+
+/// Face-aware text metrics: sums per-character glyph advances for `face`,
+/// scaled by `font_size`; height is the in-house font line height (ascent +
+/// descent + line gap). Pure and deterministic, never uses `pkg/ui`.
+pub fn measure_text_face(text: str, font_size: f64, face: TextFace) -> TextMetrics {
+    let width: f64 = 0.0
+    let chars = text.chars()
+    for c in chars {
+        width += glyph_advance_em(c, face) * font_size
+    }
+    TextMetrics {
+        width,
+        height: font_line_height(font_size),
+        line_count: 1u64,
+    }
+}
+
+/// Face-aware line wrapping: wraps against `face`-specific measured advances.
+/// Explicit `\n` line breaks are preserved; overlong words are hard-wrapped by
+/// character.
 pub fn wrap_text_face(
     text: str,
     max_width: f64,
     font_size: f64,
     face: TextFace,
 ) -> Vec<str> {
-    let _face = face
-    wrap_text(text, max_width, font_size)
-}
-
-/// Face-aware aggregate metrics: intended to sum face-specific advances for
-/// the widest line and use face-specific line height for the block. Seam
-/// placeholder: ignores `face` and delegates to `measure_lines`.
-pub fn measure_lines_face(
-    lines: Vec<str>,
-    font_size: f64,
-    face: TextFace,
-) -> TextMetrics {
-    let _face = face
-    measure_lines(lines, font_size)
-}
-
-/// Measure one line of `text` at `font_size`. Pure and deterministic: widths
-/// come from core metric constants, never from `pkg/ui`.
-pub fn measure_text(text: str, font_size: f64) -> TextMetrics {
-    let scale = font_size / MEMBER_FONT_SIZE
-    TextMetrics {
-        width: text.len().to_f64() * CHAR_W * scale,
-        height: font_size,
-        line_count: 1u64,
-    }
-}
-
-/// Wrap `text` to fit `max_width` at `font_size`. Explicit `\n` line breaks are
-/// preserved; long words are hard-wrapped by character so each line measures
-/// at most `max_width`.
-pub fn wrap_text(text: str, max_width: f64, font_size: f64) -> Vec<str> {
     let out: Vec<str> = []
     let paragraphs = text.lines()
     for paragraph in paragraphs {
-        let wrapped = wrap_paragraph(paragraph, max_width, font_size)
+        let wrapped = wrap_paragraph_face(paragraph, max_width, font_size, face)
         for line in wrapped {
             out.push(line.clone())
         }
@@ -124,7 +148,12 @@ pub fn wrap_text(text: str, max_width: f64, font_size: f64) -> Vec<str> {
     out
 }
 
-fn wrap_paragraph(paragraph: str, max_width: f64, font_size: f64) -> Vec<str> {
+fn wrap_paragraph_face(
+    paragraph: str,
+    max_width: f64,
+    font_size: f64,
+    face: TextFace,
+) -> Vec<str> {
     let out: Vec<str> = []
     if paragraph.len() == 0u64 {
         out.push("")
@@ -138,14 +167,14 @@ fn wrap_paragraph(paragraph: str, max_width: f64, font_size: f64) -> Vec<str> {
         }
         if current.len() > 0u64 {
             let joined = "${current} ${word}"
-            if measure_text(joined, font_size).width <= max_width {
+            if measure_text_face(joined, font_size, face).width <= max_width {
                 current = joined
                 continue
             }
             out.push(current.clone())
             current = ""
         }
-        if measure_text(word, font_size).width <= max_width {
+        if measure_text_face(word, font_size, face).width <= max_width {
             current = word.clone()
             continue
         }
@@ -154,7 +183,8 @@ fn wrap_paragraph(paragraph: str, max_width: f64, font_size: f64) -> Vec<str> {
         for c in chars {
             let candidate = current.clone()
             candidate.push_scalar(c)
-            if current.len() == 0u64 || measure_text(candidate, font_size).width <= max_width {
+            if current.len() == 0u64
+                || measure_text_face(candidate, font_size, face).width <= max_width {
                 current = candidate
             } else {
                 out.push(current.clone())
@@ -173,22 +203,42 @@ fn wrap_paragraph(paragraph: str, max_width: f64, font_size: f64) -> Vec<str> {
     out
 }
 
-/// Aggregate metrics for a block of already-wrapped lines: `width` is the
-/// widest line, `height` is the summed line height, `line_count` is the
-/// number of lines.
-pub fn measure_lines(lines: Vec<str>, font_size: f64) -> TextMetrics {
+/// Face-aware aggregate metrics: widest line width using `face` advances and
+/// total height as `line_count * font_line_height(font_size)`.
+pub fn measure_lines_face(
+    lines: Vec<str>,
+    font_size: f64,
+    face: TextFace,
+) -> TextMetrics {
     let width: f64 = 0.0
     for line in lines {
-        let w = measure_text(line, font_size).width
+        let w = measure_text_face(line, font_size, face).width
         if w > width {
             width = w
         }
     }
     TextMetrics {
         width,
-        height: lines.len().to_f64() * font_size,
+        height: lines.len().to_f64() * font_line_height(font_size),
         line_count: lines.len(),
     }
+}
+
+/// Default-face measurement: delegates to `.Regular`.
+pub fn measure_text(text: str, font_size: f64) -> TextMetrics {
+    measure_text_face(text, font_size, .Regular)
+}
+
+/// Default-face wrapping: delegates to `.Regular`.
+pub fn wrap_text(text: str, max_width: f64, font_size: f64) -> Vec<str> {
+    wrap_text_face(text, max_width, font_size, .Regular)
+}
+
+/// Aggregate metrics for a block of already-wrapped lines at the default
+/// `.Regular` face: `width` is the widest line, `height` is the summed line
+/// height, `line_count` is the number of lines.
+pub fn measure_lines(lines: Vec<str>, font_size: f64) -> TextMetrics {
+    measure_lines_face(lines, font_size, .Regular)
 }
 
 /// Class compartment categories, in top-to-bottom order inside a node box.
@@ -290,9 +340,9 @@ fn minf(a: f64, b: f64) -> f64 {
 }
 
 fn node_geometry(name: str, members: Vec<fascia.core.ir.Member>) -> (Vec<Compartment>, f64, f64) {
-    let natural_w = measure_text(name, NAME_FONT_SIZE).width
+    let natural_w = measure_text_face(name, NAME_FONT_SIZE, .Semibold).width
     for m in members {
-        let w = measure_text(m.text, MEMBER_FONT_SIZE).width
+        let w = measure_text_face(m.text, MEMBER_FONT_SIZE, .Mono).width
         if w > natural_w {
             natural_w = w
         }
@@ -300,11 +350,11 @@ fn node_geometry(name: str, members: Vec<fascia.core.ir.Member>) -> (Vec<Compart
     let min_content_w = MIN_W - 2.0 * PAD_X
     let content_w = maxf(min_content_w, minf(MAX_CONTENT_W, natural_w))
 
-    let name_lines = wrap_text(name, content_w, NAME_FONT_SIZE)
+    let name_lines = wrap_text_face(name, content_w, NAME_FONT_SIZE, .Semibold)
     let fields_lines: Vec<str> = []
     let methods_lines: Vec<str> = []
     for m in members {
-        let wrapped = wrap_text(m.text, content_w, MEMBER_FONT_SIZE)
+        let wrapped = wrap_text_face(m.text, content_w, MEMBER_FONT_SIZE, .Mono)
         if m.kind == .Field {
             for line in wrapped {
                 fields_lines.push(line.clone())
@@ -316,9 +366,24 @@ fn node_geometry(name: str, members: Vec<fascia.core.ir.Member>) -> (Vec<Compart
         }
     }
 
-    let name_h = name_lines.len().to_f64() * HEADER_H
-    let fields_h = fields_lines.len().to_f64() * MEMBER_H
-    let methods_h = methods_lines.len().to_f64() * MEMBER_H
+    // Row constants now act as vertical padding over measured line height.
+    let name_pad = HEADER_H - NAME_FONT_SIZE
+    let member_pad = MEMBER_H - MEMBER_FONT_SIZE
+    let name_h = if name_lines.len() == 0u64 {
+        0.0
+    } else {
+        measure_lines_face(name_lines, NAME_FONT_SIZE, .Semibold).height + name_pad
+    }
+    let fields_h = if fields_lines.len() == 0u64 {
+        0.0
+    } else {
+        measure_lines_face(fields_lines, MEMBER_FONT_SIZE, .Mono).height + member_pad
+    }
+    let methods_h = if methods_lines.len() == 0u64 {
+        0.0
+    } else {
+        measure_lines_face(methods_lines, MEMBER_FONT_SIZE, .Mono).height + member_pad
+    }
 
     let compartments: Vec<Compartment> = []
     compartments.push(Compartment {
@@ -353,8 +418,14 @@ fn arrow_kind_for(kind: fascia.core.ir.RelationKind, arrow: str) -> ArrowKind {
     }
 }
 
-fn text_box_size(text: str, font_size: f64, pad_x: f64, pad_y: f64) -> (f64, f64) {
-    let m = measure_text(text, font_size)
+fn text_box_size(
+    text: str,
+    font_size: f64,
+    face: TextFace,
+    pad_x: f64,
+    pad_y: f64,
+) -> (f64, f64) {
+    let m = measure_text_face(text, font_size, face)
     (m.width + 2.0 * pad_x, m.height + 2.0 * pad_y)
 }
 
@@ -423,6 +494,292 @@ fn route_is_clear(
         si += 1u64
     }
     true
+}
+
+fn route_line(a: Point, b: Point) -> Vec<Point> {
+    let out: Vec<Point> = []
+    out.push(a)
+    out.push(b)
+    out
+}
+
+fn route_via_x(a: Point, b: Point, x: f64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    out.push(a)
+    out.push(Point { x, y: a.y })
+    out.push(Point { x, y: b.y })
+    out.push(b)
+    out
+}
+
+fn route_via_y(a: Point, b: Point, y: f64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    out.push(a)
+    out.push(Point { x: a.x, y })
+    out.push(Point { x: b.x, y })
+    out.push(b)
+    out
+}
+
+fn route_port_x(
+    from: Point,
+    port_a: Point,
+    port_b: Point,
+    to: Point,
+    x: f64,
+) -> Vec<Point> {
+    let out: Vec<Point> = []
+    out.push(from)
+    out.push(port_a)
+    out.push(Point { x, y: port_a.y })
+    out.push(Point { x, y: port_b.y })
+    out.push(port_b)
+    out.push(to)
+    out
+}
+
+fn route_port_y(
+    from: Point,
+    port_a: Point,
+    port_b: Point,
+    to: Point,
+    y: f64,
+) -> Vec<Point> {
+    let out: Vec<Point> = []
+    out.push(from)
+    out.push(port_a)
+    out.push(Point { x: port_a.x, y })
+    out.push(Point { x: port_b.x, y })
+    out.push(port_b)
+    out.push(to)
+    out
+}
+
+fn route_port_corner_x_y(
+    from: Point,
+    port_a: Point,
+    port_b: Point,
+    to: Point,
+    x: f64,
+    y: f64,
+) -> Vec<Point> {
+    let out: Vec<Point> = []
+    out.push(from)
+    out.push(port_a)
+    out.push(Point { x, y: port_a.y })
+    out.push(Point { x, y })
+    out.push(Point { x: port_b.x, y })
+    out.push(port_b)
+    out.push(to)
+    out
+}
+
+fn route_port_corner_y_x(
+    from: Point,
+    port_a: Point,
+    port_b: Point,
+    to: Point,
+    x: f64,
+    y: f64,
+) -> Vec<Point> {
+    let out: Vec<Point> = []
+    out.push(from)
+    out.push(port_a)
+    out.push(Point { x: port_a.x, y })
+    out.push(Point { x, y })
+    out.push(Point { x, y: port_b.y })
+    out.push(port_b)
+    out.push(to)
+    out
+}
+
+/// Short point just outside `r` on the border side containing `p`.
+fn border_port(p: Point, r: Rect) -> Point {
+    let eps = 0.001
+    let out = ROUTE_GUTTER / 2.0
+    if absf(p.x - r.x) <= eps {
+        return Point { x: p.x - out, y: p.y }
+    }
+    if absf(p.x - (r.x + r.w)) <= eps {
+        return Point { x: p.x + out, y: p.y }
+    }
+    if absf(p.y - r.y) <= eps {
+        return Point { x: p.x, y: p.y - out }
+    }
+    if absf(p.y - (r.y + r.h)) <= eps {
+        return Point { x: p.x, y: p.y + out }
+    }
+    p
+}
+
+/// Choose the first clear candidate route (straight, orthogonal L, ported
+/// gutter corridors, and outer perimeter combinations) or the deterministic
+/// outer-right fallback.
+fn pick_route(
+    from: Point,
+    to: Point,
+    from_rect: Rect,
+    to_rect: Rect,
+    nodes: Vec<NodeBox>,
+    from_ix: u64,
+    to_ix: u64,
+) -> Vec<Point> {
+    let port_a = border_port(from, from_rect)
+    let port_b = border_port(to, to_rect)
+    let min_l = nodes[0].rect.x
+    let max_r = nodes[0].rect.x + nodes[0].rect.w
+    let min_t = nodes[0].rect.y
+    let max_b = nodes[0].rect.y + nodes[0].rect.h
+    let ni: u64 = 1u64
+    while ni < nodes.len() {
+        let r = nodes[ni].rect
+        if r.x < min_l {
+            min_l = r.x
+        }
+        if r.x + r.w > max_r {
+            max_r = r.x + r.w
+        }
+        if r.y < min_t {
+            min_t = r.y
+        }
+        if r.y + r.h > max_b {
+            max_b = r.y + r.h
+        }
+        ni += 1u64
+    }
+    let right = max_r + ROUTE_GUTTER
+    let left = min_l - ROUTE_GUTTER
+    let top = min_t - ROUTE_GUTTER
+    let bottom = max_b + ROUTE_GUTTER
+
+    let candidates: Vec<Vec<Point>> = []
+    candidates.push(route_line(from, to))
+    candidates.push(route_via_x(from, to, to.x))
+    candidates.push(route_via_y(from, to, to.y))
+    candidates.push(route_port_y(from, port_a, port_b, to, top))
+    candidates.push(route_port_y(from, port_a, port_b, to, bottom))
+    candidates.push(route_port_x(from, port_a, port_b, to, right))
+    candidates.push(route_port_x(from, port_a, port_b, to, left))
+    candidates.push(route_port_y(from, port_a, port_b, to, port_b.y))
+    candidates.push(route_port_x(from, port_a, port_b, to, port_b.x))
+    candidates.push(route_port_y(from, port_a, port_b, to, port_a.y))
+    candidates.push(route_port_x(from, port_a, port_b, to, port_a.x))
+    candidates.push(route_port_corner_x_y(from, port_a, port_b, to, right, top))
+    candidates.push(route_port_corner_x_y(from, port_a, port_b, to, right, bottom))
+    candidates.push(route_port_corner_x_y(from, port_a, port_b, to, left, top))
+    candidates.push(route_port_corner_x_y(from, port_a, port_b, to, left, bottom))
+    candidates.push(route_port_corner_y_x(from, port_a, port_b, to, right, top))
+    candidates.push(route_port_corner_y_x(from, port_a, port_b, to, right, bottom))
+    candidates.push(route_port_corner_y_x(from, port_a, port_b, to, left, top))
+    candidates.push(route_port_corner_y_x(from, port_a, port_b, to, left, bottom))
+
+    for cand in candidates {
+        if route_is_clear(cand, nodes, from_ix, to_ix) {
+            return cand.clone()
+        }
+    }
+    route_port_x(from, port_a, port_b, to, right)
+}
+
+fn box_clear_of_nodes(box: Rect, nodes: Vec<NodeBox>) -> bool {
+    let pad = 2.0
+    for node in nodes {
+        let r = node.rect
+        if box.x < r.x + r.w + pad && r.x - pad < box.x + box.w
+            && box.y < r.y + r.h + pad && r.y - pad < box.y + box.h {
+            return false
+        }
+    }
+    true
+}
+
+fn max_node_right(nodes: Vec<NodeBox>) -> f64 {
+    let max_r: f64 = 0.0
+    for node in nodes {
+        let r = node.rect
+        if r.x + r.w > max_r {
+            max_r = r.x + r.w
+        }
+    }
+    max_r
+}
+
+/// Place a box of size `w x h` along `route`, trying segment midpoints and
+/// small offsets before falling back outside all node boxes on the right.
+fn place_box_along_route(w: f64, h: f64, route: Vec<Point>, nodes: Vec<NodeBox>) -> Rect {
+    let gap = 4.0
+    let si: u64 = 0u64
+    while si + 1u64 < route.len() {
+        let a = route[si]
+        let b = route[si + 1u64]
+        let mx = (a.x + b.x) / 2.0
+        let my = (a.y + b.y) / 2.0
+        let candidates: Vec<Rect> = []
+        candidates.push(Rect { x: mx - w / 2.0, y: my - h / 2.0, w, h })
+        candidates.push(Rect { x: mx - w / 2.0, y: my - h - gap, w, h })
+        candidates.push(Rect { x: mx - w / 2.0, y: my + gap, w, h })
+        candidates.push(Rect { x: mx + gap, y: my - h / 2.0, w, h })
+        candidates.push(Rect { x: mx - w - gap, y: my - h / 2.0, w, h })
+        for cand in candidates {
+            if box_clear_of_nodes(cand, nodes) {
+                return cand
+            }
+        }
+        si += 1u64
+    }
+    let out_x = max_node_right(nodes) + 8.0
+    let end = route[route.len() - 1u64]
+    let start = route[0]
+    let mid_y = (start.y + end.y) / 2.0
+    Rect { x: out_x, y: mid_y - h / 2.0, w, h }
+}
+
+/// Place an endpoint multiplicity box outward from the border side containing
+/// `point`, falling back to the other sides and then outside all nodes.
+fn place_endpoint_box(
+    text: str,
+    font_size: f64,
+    face: TextFace,
+    point: Point,
+    node_rect: Rect,
+    nodes: Vec<NodeBox>,
+) -> Rect {
+    let m = measure_text_face(text, font_size, face)
+    let w = m.width + 8.0
+    let h = m.height + 4.0
+    let gap = 4.0
+    let eps = 0.001
+    let right_box = Rect { x: node_rect.x + node_rect.w + gap, y: point.y - h / 2.0, w, h }
+    let left_box = Rect { x: node_rect.x - gap - w, y: point.y - h / 2.0, w, h }
+    let top_box = Rect { x: point.x - w / 2.0, y: node_rect.y - gap - h, w, h }
+    let bottom_box = Rect { x: point.x - w / 2.0, y: node_rect.y + node_rect.h + gap, w, h }
+    let primary = if absf(point.x - node_rect.x) <= eps {
+        left_box
+    } else if absf(point.x - (node_rect.x + node_rect.w)) <= eps {
+        right_box
+    } else if absf(point.y - node_rect.y) <= eps {
+        top_box
+    } else if absf(point.y - (node_rect.y + node_rect.h)) <= eps {
+        bottom_box
+    } else {
+        right_box
+    }
+    if box_clear_of_nodes(primary, nodes) {
+        return primary
+    }
+    if box_clear_of_nodes(right_box, nodes) {
+        return right_box
+    }
+    if box_clear_of_nodes(left_box, nodes) {
+        return left_box
+    }
+    if box_clear_of_nodes(top_box, nodes) {
+        return top_box
+    }
+    if box_clear_of_nodes(bottom_box, nodes) {
+        return bottom_box
+    }
+    Rect { x: max_node_right(nodes) + 8.0, y: point.y - h / 2.0, w, h }
 }
 
 /// Point on `r`'s border in the direction of `toward` from its `center`.
@@ -725,7 +1082,6 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
 
     // Clip each edge to the borders of its endpoint boxes, route it around
     // non-endpoint nodes, and place its measured label/multiplicity boxes.
-    let gutter = widest + ROUTE_GUTTER
     for e in mut edges {
         let a = nodes[e.from_ix].rect
         let b = nodes[e.to_ix].rect
@@ -733,29 +1089,13 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
         let cb = Rect.center(b)
         e.from = border_point(a, ca, cb)
         e.to = border_point(b, cb, ca)
-
-        let straight: Vec<Point> = []
-        straight.push(e.from)
-        straight.push(e.to)
-        if route_is_clear(straight, nodes, e.from_ix, e.to_ix) {
-            e.route = straight
-        } else {
-            let detour: Vec<Point> = []
-            detour.push(e.from)
-            detour.push(Point { x: gutter, y: e.from.y })
-            detour.push(Point { x: gutter, y: e.to.y })
-            detour.push(e.to)
-            e.route = detour
-        }
-
-        let mid_x = (e.from.x + e.to.x) / 2.0
-        let mid_y = (e.from.y + e.to.y) / 2.0
+        e.route = pick_route(e.from, e.to, a, b, nodes, e.from_ix, e.to_ix)
 
         let label = fascia.core.ir.clone_opt_str(e.label)
         match label {
             .Some(text) => {
-                let (w, h) = text_box_size(text, MEMBER_FONT_SIZE, 4.0, 3.0)
-                e.label_rect = .Some(Rect { x: mid_x + 8.0, y: mid_y - h / 2.0, w, h })
+                let (w, h) = text_box_size(text, LABEL_FONT_SIZE, .Medium, 4.0, 3.0)
+                e.label_rect = .Some(place_box_along_route(w, h, e.route, nodes))
             }
             .None => e.label_rect = .None,
         }
@@ -763,8 +1103,15 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
         let from_card = fascia.core.ir.clone_opt_str(e.from_card)
         match from_card {
             .Some(text) => {
-                let (w, h) = text_box_size(text, MEMBER_FONT_SIZE, 4.0, 2.0)
-                e.from_card_rect = .Some(Rect { x: e.from.x + 8.0, y: e.from.y + 4.0, w, h })
+                let rect = place_endpoint_box(
+                    text,
+                    CARD_FONT_SIZE,
+                    .Regular,
+                    e.from,
+                    a,
+                    nodes,
+                )
+                e.from_card_rect = .Some(rect)
             }
             .None => e.from_card_rect = .None,
         }
@@ -772,8 +1119,15 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
         let to_card = fascia.core.ir.clone_opt_str(e.to_card)
         match to_card {
             .Some(text) => {
-                let (w, h) = text_box_size(text, MEMBER_FONT_SIZE, 4.0, 2.0)
-                e.to_card_rect = .Some(Rect { x: e.to.x + 8.0, y: e.to.y - h - 4.0, w, h })
+                let rect = place_endpoint_box(
+                    text,
+                    CARD_FONT_SIZE,
+                    .Regular,
+                    e.to,
+                    b,
+                    nodes,
+                )
+                e.to_card_rect = .Some(rect)
             }
             .None => e.to_card_rect = .None,
         }

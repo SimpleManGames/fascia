@@ -1,8 +1,9 @@
 namespace fascia.app
 
 // Pure pointer hit-testing over computed layout geometry. Hit-testing works
-// against the public `fascia.core.layout.Layout` (node rects and clipped edge
-// segments) plus the current viewport; no `pkg/ui` or window state required.
+// against the public `fascia.core.layout.Layout` (node rects and clipped or
+// routed edge polylines) plus the current viewport; no `pkg/ui` or window state
+// required.
 
 /// Screen-space distance (logical points) within which a connector segment is
 /// considered hit. `hit_test_world` uses this as world units; `hit_test_screen`
@@ -27,6 +28,10 @@ fn hit_point_in_rect(r: fascia.core.layout.Rect, p: fascia.core.layout.Point) ->
         && p.y >= r.y && p.y <= r.y + r.h
 }
 
+fn hit_point_finite(p: fascia.core.layout.Point) -> bool {
+    std.f64.is_finite(p.x) && std.f64.is_finite(p.y)
+}
+
 fn hit_segment_dist_sq(
     a: fascia.core.layout.Point,
     b: fascia.core.layout.Point,
@@ -49,6 +54,33 @@ fn hit_segment_dist_sq(
     ex * ex + ey * ey
 }
 
+fn hit_edge_dist_sq(
+    e: fascia.core.layout.Edge,
+    p: fascia.core.layout.Point,
+) -> f64 {
+    if e.route.len() >= 2u64 {
+        let best = 1.0e300
+        let last = e.route.len() - 1u64
+        let i: u64 = 0u64
+        while i < last {
+            let a = e.route[i]
+            let b = e.route[i + 1u64]
+            if hit_point_finite(a) && hit_point_finite(b) {
+                let d2 = hit_segment_dist_sq(a, b, p)
+                if d2 < best {
+                    best = d2
+                }
+            }
+            i += 1u64
+        }
+        return best
+    }
+    if !hit_point_finite(e.from) || !hit_point_finite(e.to) {
+        return 1.0e300
+    }
+    hit_segment_dist_sq(e.from, e.to, p)
+}
+
 /// Hit-test a point in screen coordinates using `v` to convert it to world
 /// coordinates. Connector tolerance is scaled by `1 / zoom` so it stays
 /// `CONNECTOR_HIT_TOLERANCE` screen points; invalid zoom falls back to 1.0.
@@ -64,8 +96,10 @@ pub fn hit_test_screen(
 
 /// Hit-test a point in world (layout) coordinates using the default connector
 /// tolerance. Element boxes (inclusive bounds, first in layout order) take
-/// precedence over connector segments within `CONNECTOR_HIT_TOLERANCE` world
-/// units (first in layout order).
+/// precedence over connector polylines within `CONNECTOR_HIT_TOLERANCE` world
+/// units (first in layout order). Connectors test every segment of `Edge.route`
+/// when it has at least two points, falling back to the straight `from`–`to`
+/// segment otherwise.
 pub fn hit_test_world(
     l: fascia.core.layout.Layout,
     world: fascia.core.layout.Point,
@@ -94,7 +128,7 @@ pub fn hit_test_world_at(
     let j: u64 = 0u64
     while j < l.edges.len() {
         let e = l.edges[j]
-        if hit_segment_dist_sq(e.from, e.to, world) <= tol2 {
+        if hit_edge_dist_sq(e, world) <= tol2 {
             return HitTarget.Connector(j)
         }
         j += 1u64

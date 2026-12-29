@@ -590,6 +590,47 @@ test "unclosed note block reports an error at the note header and keeps the note
     assert n.lines[0] == "still open"
 }
 
+test "unclosed element with trailing @enduml reports unclosed block without missing frame error" {
+    let text = "@startuml\nclass A as a {\n  +x: int\n@enduml\n"
+    let doc = parse_document(text)
+    assert fascia.core.ir.Document.has_errors(doc)
+    assert diagnostic_matches(doc, 2u32, .Error, "unclosed element block")
+    let has_missing_end = false
+    let has_missing_start = false
+    for d in doc.diagnostics {
+        if d.message == "missing @enduml" { has_missing_end = true }
+        if d.message == "missing @startuml" { has_missing_start = true }
+    }
+    assert !has_missing_end
+    assert !has_missing_start
+    let els = fascia.core.ir.Document.elements(doc)
+    assert els.len() == 1u64
+    assert els[0].name == "A"
+    assert els[0].members.len() == 1u64
+    assert member_matches(els[0].members[0], "+x: int", .Some(.Public), .Field, false, false)
+}
+
+test "unclosed note block with trailing @enduml reports unclosed note without missing frame error" {
+    let text = "@startuml\nclass A as a {\n}\nnote bottom of a\n  line one\n@enduml\n"
+    let doc = parse_document(text)
+    assert fascia.core.ir.Document.has_errors(doc)
+    assert diagnostic_matches(doc, 4u32, .Error, "unclosed note block")
+    let has_missing_end = false
+    let has_missing_start = false
+    for d in doc.diagnostics {
+        if d.message == "missing @enduml" { has_missing_end = true }
+        if d.message == "missing @startuml" { has_missing_start = true }
+    }
+    assert !has_missing_end
+    assert !has_missing_start
+    let notes = fascia.core.ir.Document.notes(doc)
+    assert notes.len() == 1u64
+    let n = notes[0]
+    assert n.is_block
+    assert n.lines.len() == 1u64
+    assert n.lines[0] == "line one"
+}
+
 test "unresolved note anchors warn and keep the note" {
     let text = "@startuml\nclass Session as session {\n}\nnote right of ghost : attached\n@enduml\n"
     let doc = parse_document(text)

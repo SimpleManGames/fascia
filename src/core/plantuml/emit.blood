@@ -1,22 +1,34 @@
 namespace fascia.core.plantuml
 
-/// Canonical, deterministic emitter for the v0 subset
+/// Canonical, deterministic emitter for the class-diagram subset
 /// (`docs/architecture/plantuml-subset.md`).
 ///
 /// - Always wraps the body in `@startuml` ... `@enduml` with LF newlines.
 /// - Elements are emitted in block form with two-space member indentation.
+/// - Packages/namespaces indent their contents by two spaces per depth.
 /// - Relations use single spaces and quoted multiplicities.
+/// - Notes are emitted inline or as indented blocks.
 /// - Raw items (comments, blank lines, opaque lines) are emitted verbatim in
 ///   order, so unsupported source is never dropped.
 pub fn emit_document(doc: fascia.core.ir.Document) -> str {
     let out = "@startuml\n"
+    let depth: u64 = 0u64
     for item in doc.items {
         match item {
-            .Element(e) => emit_element_into(e, mut out),
-            .Relation(r) => emit_relation_into(r, mut out),
-            .PackageStart(_) => (),
-            .PackageEnd(_) => (),
-            .Note(_) => (),
+            .Element(e) => emit_element_into(e, mut out, depth),
+            .Relation(r) => emit_relation_into(r, mut out, depth),
+            .PackageStart(p) => {
+                emit_package_header_into(p, mut out, depth)
+                depth += 1u64
+            }
+            .PackageEnd(_) => {
+                if depth > 0u64 {
+                    depth -= 1u64
+                }
+                emit_indent(mut out, depth)
+                out.push("}\n")
+            }
+            .Note(n) => emit_note_into(n, mut out, depth),
             .Raw(raw) => {
                 out.push(raw.text)
                 out.push("\n")
@@ -30,35 +42,68 @@ pub fn emit_document(doc: fascia.core.ir.Document) -> str {
 /// Canonical text of one element block, including its trailing newline.
 pub fn emit_element(e: fascia.core.ir.Element) -> str {
     let out = ""
-    emit_element_into(e, mut out)
+    emit_element_into(e, mut out, 0u64)
     out
 }
 
 /// Canonical text of one relation line, including its trailing newline.
 pub fn emit_relation(r: fascia.core.ir.Relation) -> str {
     let out = ""
-    emit_relation_into(r, mut out)
+    emit_relation_into(r, mut out, 0u64)
     out
 }
 
-fn emit_element_into(e: fascia.core.ir.Element, mut out: str) {
+fn emit_indent(mut out: str, depth: u64) {
+    let i: u64 = 0u64
+    while i < depth {
+        out.push("  ")
+        i += 1u64
+    }
+}
+
+fn emit_stereotypes_into(stereotypes: Vec<str>, mut out: str) {
+    for s in stereotypes {
+        out.push(" <<")
+        out.push(s)
+        out.push(">>")
+    }
+}
+
+fn emit_element_into(e: fascia.core.ir.Element, mut out: str, depth: u64) {
+    emit_indent(mut out, depth)
     out.push(e.kind.keyword())
     out.push(" ")
     out.push(e.name)
+    emit_stereotypes_into(e.stereotypes, mut out)
     if e.alias is .Some(a) {
         out.push(" as ")
         out.push(a)
     }
     out.push(" {\n")
     for m in e.members {
-        out.push("  ")
+        emit_indent(mut out, depth + 1u64)
         out.push(m.text)
         out.push("\n")
     }
+    emit_indent(mut out, depth)
     out.push("}\n")
 }
 
-fn emit_relation_into(r: fascia.core.ir.Relation, mut out: str) {
+fn emit_package_header_into(p: fascia.core.ir.Package, mut out: str, depth: u64) {
+    emit_indent(mut out, depth)
+    out.push(p.kind.keyword())
+    out.push(" ")
+    out.push(p.name)
+    emit_stereotypes_into(p.stereotypes, mut out)
+    if p.alias is .Some(a) {
+        out.push(" as ")
+        out.push(a)
+    }
+    out.push(" {\n")
+}
+
+fn emit_relation_into(r: fascia.core.ir.Relation, mut out: str, depth: u64) {
+    emit_indent(mut out, depth)
     out.push(r.left)
     if r.left_card is .Some(c) {
         out.push(" \"")
@@ -79,4 +124,39 @@ fn emit_relation_into(r: fascia.core.ir.Relation, mut out: str) {
         out.push(l)
     }
     out.push("\n")
+}
+
+fn note_position_keyword(position: fascia.core.ir.NotePosition) -> str {
+    match position {
+        .Left => "left",
+        .Right => "right",
+        .Top => "top",
+        .Bottom => "bottom",
+    }
+}
+
+fn emit_note_into(n: fascia.core.ir.Note, mut out: str, depth: u64) {
+    emit_indent(mut out, depth)
+    out.push("note ")
+    out.push(note_position_keyword(n.position))
+    out.push(" of ")
+    out.push(n.target)
+    if n.is_block {
+        out.push("\n")
+        for line in n.lines {
+            if line.len() > 0u64 {
+                emit_indent(mut out, depth + 1u64)
+                out.push(line)
+            }
+            out.push("\n")
+        }
+        emit_indent(mut out, depth)
+        out.push("end note\n")
+    } else {
+        out.push(" : ")
+        if n.lines.len() > 0u64 {
+            out.push(n.lines[0])
+        }
+        out.push("\n")
+    }
 }

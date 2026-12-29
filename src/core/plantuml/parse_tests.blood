@@ -722,3 +722,238 @@ test "comments blanks and opaque lines keep order and exact text inside packages
         assert false
     }
 }
+
+priv fn span4(start_line: u32, start_col: u32, end_line: u32, end_col: u32) -> fascia.core.ir.Span {
+    fascia.core.ir.Span {
+        start_line: start_line,
+        start_col: start_col,
+        end_line: end_line,
+        end_col: end_col,
+    }
+}
+
+priv fn zero_test_span() -> fascia.core.ir.Span {
+    span4(0u32, 0u32, 0u32, 0u32)
+}
+
+priv fn has_diagnostic_span(
+    doc: fascia.core.ir.Document,
+    line: u32,
+    severity: fascia.core.ir.Severity,
+    message: str,
+    span: fascia.core.ir.Span,
+) -> bool {
+    for d in doc.diagnostics {
+        if d.line == line && d.severity == severity && d.message == message && d.span == span {
+            return true
+        }
+    }
+    false
+}
+
+test "single-line diagnostic spans cover trimmed content" {
+    let unexpected_start = parse_document("@startuml\nclass A {\n}\n@startuml\n@enduml\n")
+    assert unexpected_start.diagnostics.len() == 1u64
+    assert has_diagnostic_span(
+        unexpected_start,
+        4u32,
+        .Error,
+        "unexpected @startuml",
+        span4(4u32, 1u32, 4u32, 10u32),
+    )
+
+    let unexpected_end = parse_document("@startuml\n@enduml\n  @enduml  \n")
+    assert unexpected_end.diagnostics.len() == 1u64
+    assert has_diagnostic_span(
+        unexpected_end,
+        3u32,
+        .Warning,
+        "unexpected @enduml preserved",
+        span4(3u32, 3u32, 3u32, 10u32),
+    )
+
+    let outside_frame = parse_document("  class Early  \n@startuml\n@enduml\n skinparam late \n")
+    assert outside_frame.diagnostics.len() == 2u64
+    assert has_diagnostic_span(
+        outside_frame,
+        1u32,
+        .Error,
+        "line outside @startuml/@enduml frame",
+        span4(1u32, 3u32, 1u32, 14u32),
+    )
+    assert has_diagnostic_span(
+        outside_frame,
+        4u32,
+        .Error,
+        "line outside @startuml/@enduml frame",
+        span4(4u32, 2u32, 4u32, 16u32),
+    )
+
+    let no_frame = parse_document("class A {\n}\n")
+    assert has_diagnostic_span(no_frame, 0u32, .Error, "missing @startuml", zero_test_span())
+    assert has_diagnostic_span(no_frame, 0u32, .Error, "missing @enduml", zero_test_span())
+
+    let no_end = parse_document("@startuml\nclass A {\n}\n")
+    assert no_end.diagnostics.len() == 1u64
+    assert has_diagnostic_span(no_end, 0u32, .Error, "missing @enduml", zero_test_span())
+}
+
+test "unsupported line diagnostics span trimmed content at nested indentation" {
+    let text = "@startuml\npackage auth {\n  skinparam monochrome true  \n  class Broken <<entity\n}\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 2u64
+    assert has_diagnostic_span(
+        doc,
+        3u32,
+        .Warning,
+        "unsupported line preserved",
+        span4(3u32, 3u32, 3u32, 28u32),
+    )
+    assert has_diagnostic_span(
+        doc,
+        4u32,
+        .Warning,
+        "unsupported line preserved",
+        span4(4u32, 3u32, 4u32, 24u32),
+    )
+}
+
+test "unresolved relation and note diagnostics span their header lines" {
+    let rel_text = "@startuml\npackage auth {\n  class Session {\n  }\n  Session --> missing : links   \n}\n@enduml\n"
+    let rel_doc = parse_document(rel_text)
+    assert rel_doc.diagnostics.len() == 1u64
+    assert has_diagnostic_span(
+        rel_doc,
+        5u32,
+        .Warning,
+        "unknown element 'missing' in relation",
+        span4(5u32, 3u32, 5u32, 30u32),
+    )
+
+    let inline_note_text = "@startuml\nclass Session {\n}\n  note right of ghost : attached  \n@enduml\n"
+    let inline_doc = parse_document(inline_note_text)
+    assert inline_doc.diagnostics.len() == 1u64
+    assert has_diagnostic_span(
+        inline_doc,
+        4u32,
+        .Warning,
+        "unknown note target 'ghost'",
+        span4(4u32, 3u32, 4u32, 33u32),
+    )
+
+    let block_note_text = "@startuml\nnote bottom of ghost\n  body line\nend note\n@enduml\n"
+    let block_doc = parse_document(block_note_text)
+    assert block_doc.diagnostics.len() == 1u64
+    assert has_diagnostic_span(
+        block_doc,
+        2u32,
+        .Warning,
+        "unknown note target 'ghost'",
+        span4(2u32, 1u32, 2u32, 21u32),
+    )
+}
+
+test "unclosed element block spans from header content through the last source line" {
+    let eof_text = "@startuml\n  class A as a {\n    +x: int\n"
+    let eof_doc = parse_document(eof_text)
+    assert fascia.core.ir.Document.has_errors(eof_doc)
+    assert has_diagnostic_span(
+        eof_doc,
+        2u32,
+        .Error,
+        "unclosed element block",
+        span4(2u32, 3u32, 3u32, 12u32),
+    )
+    assert fascia.core.ir.Document.element_count(eof_doc) == 1u64
+
+    let end_text = "@startuml\n  class A as a {\n    +x: int\n@enduml\n"
+    let end_doc = parse_document(end_text)
+    assert fascia.core.ir.Document.has_errors(end_doc)
+    assert end_doc.diagnostics.len() == 1u64
+    assert has_diagnostic_span(
+        end_doc,
+        2u32,
+        .Error,
+        "unclosed element block",
+        span4(2u32, 3u32, 4u32, 8u32),
+    )
+    assert fascia.core.ir.Document.element_count(end_doc) == 1u64
+}
+
+test "unclosed note block spans from header content through the last source line" {
+    let eof_text = "@startuml\nclass A {\n}\n  note bottom of A\n    line one\n    line two\n"
+    let eof_doc = parse_document(eof_text)
+    assert fascia.core.ir.Document.has_errors(eof_doc)
+    assert has_diagnostic_span(
+        eof_doc,
+        4u32,
+        .Error,
+        "unclosed note block",
+        span4(4u32, 3u32, 6u32, 13u32),
+    )
+    assert fascia.core.ir.Document.notes(eof_doc).len() == 1u64
+
+    let end_text = "@startuml\nclass A {\n}\n  note bottom of A\n    line one\n@enduml\n"
+    let end_doc = parse_document(end_text)
+    assert fascia.core.ir.Document.has_errors(end_doc)
+    assert end_doc.diagnostics.len() == 1u64
+    assert has_diagnostic_span(
+        end_doc,
+        4u32,
+        .Error,
+        "unclosed note block",
+        span4(4u32, 3u32, 6u32, 8u32),
+    )
+    assert fascia.core.ir.Document.notes(end_doc).len() == 1u64
+}
+
+test "unclosed package block spans from header content through the last source line" {
+    let eof_text = "@startuml\n  package auth {\n    class A {\n    }\n"
+    let eof_doc = parse_document(eof_text)
+    assert fascia.core.ir.Document.has_errors(eof_doc)
+    assert has_diagnostic_span(
+        eof_doc,
+        2u32,
+        .Error,
+        "unclosed package block",
+        span4(2u32, 3u32, 4u32, 6u32),
+    )
+    assert fascia.core.ir.Document.packages(eof_doc).len() == 1u64
+
+    let end_text = "@startuml\npackage auth {\n  class A {\n  }\n@enduml\n"
+    let end_doc = parse_document(end_text)
+    assert fascia.core.ir.Document.has_errors(end_doc)
+    assert end_doc.diagnostics.len() == 1u64
+    assert has_diagnostic_span(
+        end_doc,
+        2u32,
+        .Error,
+        "unclosed package block",
+        span4(2u32, 1u32, 5u32, 8u32),
+    )
+    assert fascia.core.ir.Document.packages(end_doc).len() == 1u64
+}
+
+test "CRLF spans exclude carriage returns from trimmed lengths and columns" {
+    let line_text = "@startuml\r\n  skinparam shadowing false  \r\n@enduml\r\n"
+    let line_doc = parse_document(line_text)
+    assert line_doc.diagnostics.len() == 1u64
+    assert has_diagnostic_span(
+        line_doc,
+        2u32,
+        .Warning,
+        "unsupported line preserved",
+        span4(2u32, 3u32, 2u32, 28u32),
+    )
+
+    let block_text = "@startuml\r\npackage auth {\r\n  class A {\r\n  }\r\n"
+    let block_doc = parse_document(block_text)
+    assert fascia.core.ir.Document.has_errors(block_doc)
+    assert has_diagnostic_span(
+        block_doc,
+        2u32,
+        .Error,
+        "unclosed package block",
+        span4(2u32, 1u32, 4u32, 4u32),
+    )
+}

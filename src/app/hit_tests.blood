@@ -10,12 +10,39 @@ priv fn hit_fixture_rect(x: f64, y: f64, w: f64, h: f64) -> fascia.core.layout.R
 
 priv fn hit_fixture_node(id: str, x: f64, y: f64, w: f64, h: f64) -> fascia.core.layout.NodeBox {
     let members: Vec<str> = []
+    let compartments: Vec<fascia.core.layout.Compartment> = []
     fascia.core.layout.NodeBox {
         id: id.clone(),
         kind: .Class,
         name: id.clone(),
         members,
         rect: hit_fixture_rect(x, y, w, h),
+        compartments,
+    }
+}
+
+priv fn hit_fixture_edge_from_route(
+    from_ix: u64,
+    to_ix: u64,
+    move route: Vec<fascia.core.layout.Point>,
+) -> fascia.core.layout.Edge {
+    let from = route[0u64]
+    let to = route[route.len() - 1u64]
+    fascia.core.layout.Edge {
+        from_ix,
+        to_ix,
+        from,
+        to,
+        arrow: "-->",
+        label: .None,
+        from_card: .None,
+        to_card: .None,
+        relation_kind: .Association,
+        arrow_kind: .Open,
+        route,
+        label_rect: .None,
+        from_card_rect: .None,
+        to_card_rect: .None,
     }
 }
 
@@ -27,16 +54,10 @@ priv fn hit_fixture_edge(
     tx: f64,
     ty: f64,
 ) -> fascia.core.layout.Edge {
-    fascia.core.layout.Edge {
-        from_ix,
-        to_ix,
-        from: hit_fixture_point(fx, fy),
-        to: hit_fixture_point(tx, ty),
-        arrow: "-->",
-        label: .None,
-        from_card: .None,
-        to_card: .None,
-    }
+    let route: Vec<fascia.core.layout.Point> = []
+    route.push(hit_fixture_point(fx, fy))
+    route.push(hit_fixture_point(tx, ty))
+    hit_fixture_edge_from_route(from_ix, to_ix, move route)
 }
 
 priv fn hit_fixture_layout(
@@ -106,6 +127,45 @@ test "hit_test_world hits connectors within tolerance and misses outside" {
     let line = hit_fixture_layout(move no_nodes, move line_edges, 400.0, 60.0)
     assert hit_test_world(line, hit_fixture_point(98.0, 34.0)) == HitTarget.Connector(0u64)
     assert hit_test_world(line, hit_fixture_point(96.0, 35.0)) == HitTarget.None
+}
+
+test "hit_test_world and hit_test_screen follow routed connector polylines" {
+    let nodes: Vec<fascia.core.layout.NodeBox> = []
+    let route: Vec<fascia.core.layout.Point> = []
+    route.push(hit_fixture_point(100.0, 30.0))
+    route.push(hit_fixture_point(100.0, 120.0))
+    route.push(hit_fixture_point(300.0, 120.0))
+    route.push(hit_fixture_point(300.0, 30.0))
+    let edges: Vec<fascia.core.layout.Edge> = []
+    edges.push(hit_fixture_edge_from_route(0u64, 0u64, move route))
+    let l = hit_fixture_layout(move nodes, move edges, 400.0, 160.0)
+
+    // Hits along the routed detour, not just the straight from-to segment.
+    assert hit_test_world(l, hit_fixture_point(200.0, 120.0)) == HitTarget.Connector(0u64)
+    assert hit_test_world(l, hit_fixture_point(100.0, 80.0)) == HitTarget.Connector(0u64)
+    assert hit_test_world(l, hit_fixture_point(300.0, 80.0)) == HitTarget.Connector(0u64)
+    assert hit_test_world(l, hit_fixture_point(100.0, 120.0)) == HitTarget.Connector(0u64)
+    assert hit_test_world(l, hit_fixture_point(300.0, 120.0)) == HitTarget.Connector(0u64)
+
+    // Connector tolerance around the routed segment.
+    assert hit_test_world(l, hit_fixture_point(200.0, 115.9)) == HitTarget.Connector(0u64)
+    assert hit_test_world(l, hit_fixture_point(200.0, 124.1)) == HitTarget.Connector(0u64)
+    assert hit_test_world(l, hit_fixture_point(200.0, 126.1)) == HitTarget.None
+
+    // Near the straight from-to segment, but far from the actual route: miss.
+    assert hit_test_world(l, hit_fixture_point(200.0, 30.0)) == HitTarget.None
+
+    // Explicit tolerance is measured against the routed polyline.
+    assert hit_test_world_at(l, hit_fixture_point(200.0, 135.0), 20.0) == HitTarget.Connector(0u64)
+    assert hit_test_world_at(l, hit_fixture_point(200.0, 135.0), 10.0) == HitTarget.None
+
+    // Screen hit-testing transforms the point and scales tolerance along the route.
+    let v = Viewport { pan_x: 30.0, pan_y: 10.0, zoom: 2.0 }
+    assert hit_test_screen(l, v, v.world_to_screen(hit_fixture_point(200.0, 120.0))) == HitTarget.Connector(0u64)
+    assert hit_test_screen(l, v, v.world_to_screen(hit_fixture_point(100.0, 80.0))) == HitTarget.Connector(0u64)
+    assert hit_test_screen(l, v, v.world_to_screen(hit_fixture_point(200.0, 122.5))) == HitTarget.Connector(0u64)
+    assert hit_test_screen(l, v, v.world_to_screen(hit_fixture_point(200.0, 123.5))) == HitTarget.None
+    assert hit_test_screen(l, v, v.world_to_screen(hit_fixture_point(200.0, 30.0))) == HitTarget.None
 }
 
 test "hit_test_world_at uses the explicit connector tolerance" {

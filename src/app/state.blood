@@ -20,12 +20,21 @@ pub enum Msg {
     FitView { width: f64, height: f64 },
     /// Clear the selected element/connector.
     ClearSelection,
+    /// Start a pointer drag pan (resets the cumulative drag origin).
+    DragStart,
+    /// Drag pan by cumulative `(dx, dy)` from the drag start.
+    DragPan { dx: f64, dy: f64 },
+    /// End/cancel a pointer drag pan, applying any final cumulative delta.
+    DragEnd { dx: f64, dy: f64 },
 }
 
 /// UI state for the diagram: diagram path, current parsed+laid-out diagram,
 /// one-line status message, and the M2 view state (viewport, hover and
-/// selection hit targets). The watcher lives outside this struct (it is linear
-/// and borrowed by the runner's update closure in main).
+/// selection hit targets). `pointer_x`/`pointer_y` hold the last pointer
+/// position in viewport screen coordinates; `drag_x`/`drag_y` track the last
+/// cumulative drag delta for incremental panning. The watcher lives outside
+/// this struct (it is linear and borrowed by the runner's update closure in
+/// main).
 pub struct AppState {
     pub path: str,
     pub diagram: fascia.io.Diagram,
@@ -33,6 +42,10 @@ pub struct AppState {
     pub viewport: Viewport = Viewport { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 },
     pub hover: HitTarget = HitTarget.None,
     pub selection: HitTarget = HitTarget.None,
+    pub pointer_x: f64 = 0.0,
+    pub pointer_y: f64 = 0.0,
+    pub drag_x: f64 = 0.0,
+    pub drag_y: f64 = 0.0,
 }
 
 /// Apply a message to the view state and collect any runner commands.
@@ -48,6 +61,8 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PointerMove { x, y } => {
             let l = s.diagram.layout
             let p = fascia.core.layout.Point { x, y }
+            s.pointer_x = x
+            s.pointer_y = y
             s.hover = hit_test_screen(l, s.viewport, p)
         }
         .PointerLeave => {
@@ -56,6 +71,8 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PointerClick { x, y } => {
             let l = s.diagram.layout
             let p = fascia.core.layout.Point { x, y }
+            s.pointer_x = x
+            s.pointer_y = y
             s.selection = hit_test_screen(l, s.viewport, p)
         }
         .Pan { dx, dy } => {
@@ -72,6 +89,20 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ClearSelection => {
             s.selection = HitTarget.None
+        }
+        .DragStart => {
+            s.drag_x = 0.0
+            s.drag_y = 0.0
+        }
+        .DragPan { dx, dy } => {
+            s.viewport = Viewport.pan_by(s.viewport, dx - s.drag_x, dy - s.drag_y)
+            s.drag_x = dx
+            s.drag_y = dy
+        }
+        .DragEnd { dx, dy } => {
+            s.viewport = Viewport.pan_by(s.viewport, dx - s.drag_x, dy - s.drag_y)
+            s.drag_x = 0.0
+            s.drag_y = 0.0
         }
     }
 }

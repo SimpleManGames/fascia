@@ -1,8 +1,9 @@
 namespace fascia.app
 
-// Painting for the walking skeleton. Geometry comes from `fascia.core.layout`;
-// this file only turns it into `pkg/ui` paint marks (cards + text) and one
-// canvas child (connector strokes, arrowheads, card header dividers).
+// Painting for the diagram. Geometry comes from `fascia.core.layout`; this
+// file turns it into `pkg/ui` paint marks (cards + measured compartment text)
+// and one canvas child (routed connector polylines, arrowheads, compartment
+// dividers), applying the viewport transform and the dark theme tokens.
 
 pub const DIAGRAM_PAD: f64 = 28.0
 
@@ -12,54 +13,95 @@ pub fn content_size(l: fascia.core.layout.Layout) -> (f64, f64) {
     (if w < 160.0 { 160.0 } else { w }, if h < 120.0 { 120.0 } else { h })
 }
 
+fn paint_zoom(v: Viewport) -> f64 {
+    if std.f64.is_finite(v.zoom) && v.zoom > 0.0 { v.zoom } else { 1.0 }
+}
+
+fn paint_screen(v: Viewport, world_x: f64, world_y: f64) -> (f64, f64) {
+    let p = v.world_to_screen(fascia.core.layout.Point { x: world_x, y: world_y })
+    (p.x + DIAGRAM_PAD, p.y + DIAGRAM_PAD)
+}
+
+fn view_content_size(l: fascia.core.layout.Layout, v: Viewport) -> (f64, f64) {
+    let a = paint_screen(v, l.bounds.x, l.bounds.y)
+    let b = paint_screen(v, l.bounds.x + l.bounds.w, l.bounds.y + l.bounds.h)
+    let max_x = if a.0 > b.0 { a.0 } else { b.0 }
+    let max_y = if a.1 > b.1 { a.1 } else { b.1 }
+    let w = max_x + DIAGRAM_PAD
+    let h = max_y + DIAGRAM_PAD
+    (if w < 160.0 { 160.0 } else { w }, if h < 120.0 { 120.0 } else { h })
+}
+
 fn to_f32(x: f64) -> f32 {
     x.to_f32()
 }
 
-fn px(x: f64) -> f32 {
-    to_f32(x + DIAGRAM_PAD)
-}
-
 fn emit_marks(s: AppState, mut v: ui.View<Msg>) {
     let l = s.diagram.layout
-    let surface = color_surface()
-    let text_color = color_text()
-    let muted = color_muted()
+    let vp = s.viewport
+    let z = paint_zoom(vp)
+    let theme = Theme.dark()
+    let surface = theme.surface
+    let text_color = theme.text
+    let muted = theme.muted
 
     // Node cards: paint_rect marks come first, then text runs, then the child canvas.
+    let i: u64 = 0u64
     for node in l.nodes {
         let r = node.rect
-        let x = px(r.x)
-        let y = px(r.y)
-        let w = to_f32(r.w)
-        let h = to_f32(r.h)
-        let kind_color = kind_border(node.kind)
+        let (x0, y0) = paint_screen(vp, r.x, r.y)
+        let x = to_f32(x0)
+        let y = to_f32(y0)
+        let w = to_f32(r.w * z)
+        let h = to_f32(r.h * z)
+        let fill = if s.selection == HitTarget.Element(i) {
+            theme.selection_bg
+        } else if s.hover == HitTarget.Element(i) {
+            theme.hover_bg
+        } else {
+            surface
+        }
+        let border_color = if s.selection == HitTarget.Element(i) {
+            theme.selection_border
+        } else if s.hover == HitTarget.Element(i) {
+            theme.hover_border
+        } else {
+            Theme.kind_border(theme, node.kind)
+        }
+        let border_w = if s.selection == HitTarget.Element(i) {
+            2.5
+        } else if s.hover == HitTarget.Element(i) {
+            2.0
+        } else {
+            1.5
+        }
         v.paint_rect(ui.PaintRect {
             at: ui.Rect.new(x, y, w, h),
-            fill: surface,
+            fill,
             radius: 10.0,
-            border_w: 1.5,
-            border_color: kind_color,
+            border_w,
+            border_color,
         })
 
         let name_size = fascia.core.layout.NAME_FONT_SIZE
         let member_size = fascia.core.layout.MEMBER_FONT_SIZE
         let name_pad = (fascia.core.layout.HEADER_H - name_size) / 2.0
         let member_pad = (fascia.core.layout.MEMBER_H - member_size) / 2.0
-        let name_font = ui.Font.aligned(to_f32(name_size), ui.FACE_SEMIBOLD, .Center)
-        let member_font = ui.Font.aligned(to_f32(member_size), ui.FACE_MONO, .Left)
+        let name_font = ui.Font.aligned(to_f32(name_size * z), ui.FACE_SEMIBOLD, .Center)
+        let member_font = ui.Font.aligned(to_f32(member_size * z), ui.FACE_MONO, .Left)
         for comp in node.compartments {
             let ci: u64 = 0u64
             while ci < comp.lines.len() {
                 if comp.kind == .Name {
                     let m = fascia.core.layout.measure_text_face(comp.lines[ci], name_size, .Semibold)
                     let ly = r.y + comp.rect.y + name_pad + ci.to_f64() * m.height
+                    let (tx, ty) = paint_screen(vp, r.x + comp.rect.x, ly)
                     v.paint_text(comp.lines[ci], ui.PaintText {
                         at: ui.Rect.new(
-                            px(r.x + comp.rect.x),
-                            px(ly),
-                            to_f32(comp.rect.w),
-                            to_f32(m.height),
+                            to_f32(tx),
+                            to_f32(ty),
+                            to_f32(comp.rect.w * z),
+                            to_f32(m.height * z),
                         ),
                         color: text_color,
                         font: name_font,
@@ -67,12 +109,13 @@ fn emit_marks(s: AppState, mut v: ui.View<Msg>) {
                 } else {
                     let m = fascia.core.layout.measure_text_face(comp.lines[ci], member_size, .Mono)
                     let ly = r.y + comp.rect.y + member_pad + ci.to_f64() * m.height
+                    let (tx, ty) = paint_screen(vp, r.x + comp.rect.x, ly)
                     v.paint_text(comp.lines[ci], ui.PaintText {
                         at: ui.Rect.new(
-                            px(r.x + comp.rect.x),
-                            px(ly),
-                            to_f32(comp.rect.w),
-                            to_f32(m.height),
+                            to_f32(tx),
+                            to_f32(ty),
+                            to_f32(comp.rect.w * z),
+                            to_f32(m.height * z),
                         ),
                         color: text_color,
                         font: member_font,
@@ -81,25 +124,27 @@ fn emit_marks(s: AppState, mut v: ui.View<Msg>) {
                 ci += 1u64
             }
         }
+        i += 1u64
     }
 
     // Edge labels and multiplicities as positioned text marks from the layout's
     // measured placement boxes.
     let label_font = ui.Font.aligned(
-        to_f32(fascia.core.layout.LABEL_FONT_SIZE),
+        to_f32(fascia.core.layout.LABEL_FONT_SIZE * z),
         ui.FACE_MEDIUM,
         .Left,
     )
     let card_font = ui.Font.aligned(
-        to_f32(fascia.core.layout.CARD_FONT_SIZE),
+        to_f32(fascia.core.layout.CARD_FONT_SIZE * z),
         ui.FACE_REGULAR,
         .Left,
     )
     for e in l.edges {
         if e.label is .Some(lab) {
             if e.label_rect is .Some(r) {
+                let (lx, ly) = paint_screen(vp, r.x, r.y)
                 v.paint_text(lab, ui.PaintText {
-                    at: ui.Rect.new(px(r.x), px(r.y), to_f32(r.w), to_f32(r.h)),
+                    at: ui.Rect.new(to_f32(lx), to_f32(ly), to_f32(r.w * z), to_f32(r.h * z)),
                     color: muted,
                     font: label_font,
                 })
@@ -107,8 +152,9 @@ fn emit_marks(s: AppState, mut v: ui.View<Msg>) {
         }
         if e.from_card is .Some(card) {
             if e.from_card_rect is .Some(r) {
+                let (cx, cy) = paint_screen(vp, r.x, r.y)
                 v.paint_text(card, ui.PaintText {
-                    at: ui.Rect.new(px(r.x), px(r.y), to_f32(r.w), to_f32(r.h)),
+                    at: ui.Rect.new(to_f32(cx), to_f32(cy), to_f32(r.w * z), to_f32(r.h * z)),
                     color: muted,
                     font: card_font,
                 })
@@ -116,8 +162,9 @@ fn emit_marks(s: AppState, mut v: ui.View<Msg>) {
         }
         if e.to_card is .Some(card) {
             if e.to_card_rect is .Some(r) {
+                let (cx, cy) = paint_screen(vp, r.x, r.y)
                 v.paint_text(card, ui.PaintText {
-                    at: ui.Rect.new(px(r.x), px(r.y), to_f32(r.w), to_f32(r.h)),
+                    at: ui.Rect.new(to_f32(cx), to_f32(cy), to_f32(r.w * z), to_f32(r.h * z)),
                     color: muted,
                     font: card_font,
                 })
@@ -126,7 +173,7 @@ fn emit_marks(s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
-fn arrow_trim(kind: fascia.core.layout.ArrowKind) -> f32 {
+fn arrow_trim(kind: fascia.core.layout.ArrowKind) -> f64 {
     match kind {
         .Triangle => 11.0,
         .Diamond => 14.0,
@@ -144,12 +191,13 @@ fn paint_arrow_head(
     uy: f32,
     ink: ui.Color,
     style: ui.canvas.StrokeStyle,
+    scale: f32,
 ) {
     match kind {
         .None => {},
         .Open => {
-            let head: f32 = 10.0
-            let half: f32 = 5.0
+            let head: f32 = 10.0 * scale
+            let half: f32 = 5.0 * scale
             let base_x = tip.x - ux * head
             let base_y = tip.y - uy * head
             let p1 = ui.canvas.Pt { x: base_x - uy * half, y: base_y + ux * half }
@@ -158,8 +206,8 @@ fn paint_arrow_head(
             c.line(tip, p2, style)
         }
         .Triangle => {
-            let head: f32 = 11.0
-            let half: f32 = 5.0
+            let head: f32 = 11.0 * scale
+            let half: f32 = 5.0 * scale
             let base_x = tip.x - ux * head
             let base_y = tip.y - uy * head
             let p1 = ui.canvas.Pt { x: base_x - uy * half, y: base_y + ux * half }
@@ -169,8 +217,8 @@ fn paint_arrow_head(
             c.line(p2, tip, style)
         }
         .Diamond => {
-            let length: f32 = 14.0
-            let half: f32 = 5.0
+            let length: f32 = 14.0 * scale
+            let half: f32 = 5.0 * scale
             let mid_x = tip.x - ux * (length / 2.0)
             let mid_y = tip.y - uy * (length / 2.0)
             let back_x = tip.x - ux * length
@@ -184,8 +232,8 @@ fn paint_arrow_head(
             c.line(right, tip, style)
         }
         .FilledDiamond => {
-            let length: f32 = 14.0
-            let half: f32 = 5.0
+            let length: f32 = 14.0 * scale
+            let half: f32 = 5.0 * scale
             let mid_x = tip.x - ux * (length / 2.0)
             let mid_y = tip.y - uy * (length / 2.0)
             let back_x = tip.x - ux * length
@@ -199,16 +247,16 @@ fn paint_arrow_head(
     }
 }
 
-fn paint_edges(l: fascia.core.layout.Layout, mut c: ui.canvas.Ctx) {
-    let edge_ink = color_edge()
-    let line_style = ui.canvas.StrokeStyle { width: 1.6, ink: edge_ink }
-    let sep_style = ui.canvas.StrokeStyle { width: 1.0, ink: color_border() }
+fn paint_edges(s: AppState, mut c: ui.canvas.Ctx) {
+    let l = s.diagram.layout
+    let vp = s.viewport
+    let z = paint_zoom(vp)
+    let theme = Theme.dark()
+    let sep_style = ui.canvas.StrokeStyle { width: to_f32(1.0 * z), ink: theme.border }
 
     // Subtle compartment dividers inside every card.
     for node in l.nodes {
         let r = node.rect
-        let x0 = px(r.x + 12.0)
-        let x1 = px(r.x + r.w - 12.0)
         for comp in node.compartments {
             if comp.rect.h > 0.0 && comp.kind != .Methods {
                 let draw_line = if comp.kind == .Name {
@@ -217,41 +265,74 @@ fn paint_edges(l: fascia.core.layout.Layout, mut c: ui.canvas.Ctx) {
                     node.compartments.len() > 2u64 && node.compartments[2].rect.h > 0.0
                 }
                 if draw_line {
-                    let sy = px(r.y + comp.rect.y + comp.rect.h)
-                    c.line(ui.canvas.Pt { x: x0, y: sy }, ui.canvas.Pt { x: x1, y: sy }, sep_style)
+                    let sy_world = r.y + comp.rect.y + comp.rect.h
+                    let (x0, sy0) = paint_screen(vp, r.x + 12.0, sy_world)
+                    let (x1, _sy1) = paint_screen(vp, r.x + r.w - 12.0, sy_world)
+                    let sy = to_f32(sy0)
+                    c.line(
+                        ui.canvas.Pt { x: to_f32(x0), y: sy },
+                        ui.canvas.Pt { x: to_f32(x1), y: sy },
+                        sep_style,
+                    )
                 }
             }
         }
     }
 
     // Routed connector polylines and arrowheads.
+    let j: u64 = 0u64
     for e in l.edges {
-        if e.route.len() < 2u64 {
-            continue
+        let selected = s.selection == HitTarget.Connector(j)
+        let hovered = s.hover == HitTarget.Connector(j)
+        let edge_ink = if selected {
+            theme.selection_border
+        } else if hovered {
+            theme.hover_border
+        } else {
+            theme.edge
         }
-        let last = e.route.len() - 1u64
-        let trim = arrow_trim(e.arrow_kind)
-        let si: u64 = 0u64
-        while si < last {
-            let p0 = e.route[si]
-            let p1 = e.route[si + 1u64]
-            let ax = px(p0.x)
-            let ay = px(p0.y)
-            let bx = px(p1.x)
-            let by = px(p1.y)
-            if si + 1u64 == last && trim > 0.0 {
-                let dx = bx - ax
-                let dy = by - ay
-                let len2 = dx * dx + dy * dy
-                if len2 > trim * trim {
-                    let len = std.f32.sqrt(len2)
-                    let ex = bx - dx / len * trim
-                    let ey = by - dy / len * trim
-                    c.line(
-                        ui.canvas.Pt { x: ax, y: ay },
-                        ui.canvas.Pt { x: ex, y: ey },
-                        line_style,
-                    )
+        let edge_w = if selected {
+            2.8 * z
+        } else if hovered {
+            2.4 * z
+        } else {
+            1.6 * z
+        }
+        let line_style = ui.canvas.StrokeStyle { width: to_f32(edge_w), ink: edge_ink }
+
+        if e.route.len() >= 2u64 {
+            let last = e.route.len() - 1u64
+            let trim = to_f32(arrow_trim(e.arrow_kind) * z)
+            let si: u64 = 0u64
+            while si < last {
+                let p0 = e.route[si]
+                let p1 = e.route[si + 1u64]
+                let (ax0, ay0) = paint_screen(vp, p0.x, p0.y)
+                let (bx0, by0) = paint_screen(vp, p1.x, p1.y)
+                let ax = to_f32(ax0)
+                let ay = to_f32(ay0)
+                let bx = to_f32(bx0)
+                let by = to_f32(by0)
+                if si + 1u64 == last && trim > 0.0 {
+                    let dx = bx - ax
+                    let dy = by - ay
+                    let len2 = dx * dx + dy * dy
+                    if len2 > trim * trim {
+                        let len = std.f32.sqrt(len2)
+                        let ex = bx - dx / len * trim
+                        let ey = by - dy / len * trim
+                        c.line(
+                            ui.canvas.Pt { x: ax, y: ay },
+                            ui.canvas.Pt { x: ex, y: ey },
+                            line_style,
+                        )
+                    } else {
+                        c.line(
+                            ui.canvas.Pt { x: ax, y: ay },
+                            ui.canvas.Pt { x: bx, y: by },
+                            line_style,
+                        )
+                    }
                 } else {
                     c.line(
                         ui.canvas.Pt { x: ax, y: ay },
@@ -259,66 +340,68 @@ fn paint_edges(l: fascia.core.layout.Layout, mut c: ui.canvas.Ctx) {
                         line_style,
                     )
                 }
-            } else {
-                c.line(
-                    ui.canvas.Pt { x: ax, y: ay },
+                si += 1u64
+            }
+
+            let tail = e.route[last - 1u64]
+            let head = e.route[last]
+            let (tax, tay) = paint_screen(vp, tail.x, tail.y)
+            let (hx, hy) = paint_screen(vp, head.x, head.y)
+            let ax = to_f32(tax)
+            let ay = to_f32(tay)
+            let bx = to_f32(hx)
+            let by = to_f32(hy)
+            let dx = bx - ax
+            let dy = by - ay
+            let len2 = dx * dx + dy * dy
+            if len2 >= 1.0 {
+                let len = std.f32.sqrt(len2)
+                let ux = dx / len
+                let uy = dy / len
+                paint_arrow_head(
+                    mut c,
+                    e.arrow_kind,
                     ui.canvas.Pt { x: bx, y: by },
+                    ux,
+                    uy,
+                    edge_ink,
                     line_style,
+                    to_f32(z),
                 )
             }
-            si += 1u64
         }
-
-        let tail = e.route[last - 1u64]
-        let head = e.route[last]
-        let ax = px(tail.x)
-        let ay = px(tail.y)
-        let bx = px(head.x)
-        let by = px(head.y)
-        let dx = bx - ax
-        let dy = by - ay
-        let len2 = dx * dx + dy * dy
-        if len2 < 1.0 {
-            continue
-        }
-        let len = std.f32.sqrt(len2)
-        let ux = dx / len
-        let uy = dy / len
-        paint_arrow_head(
-            mut c,
-            e.arrow_kind,
-            ui.canvas.Pt { x: bx, y: by },
-            ux,
-            uy,
-            edge_ink,
-            line_style,
-        )
+        j += 1u64
     }
 }
 
 /// Window content: header (title + live status) and a scrollable diagram.
 pub fn draw(_w: u64, s: AppState, mut v: ui.View<Msg>) {
     let l = s.diagram.layout
-    let (cw, ch) = content_size(l)
-    let root_style = v.style(ui.Style { bg: .Some(color_bg()) })
+    let (cw, ch) = view_content_size(l, s.viewport)
+    let theme = Theme.dark()
+    let vp_size = v.vp()
+    let fit_w = vp_size.w.to_f64()
+    let fit_h = if vp_size.h > 80.0 { (vp_size.h - 60.0).to_f64() } else { vp_size.h.to_f64() }
+    let root_style = v.style(ui.Style { bg: .Some(theme.bg) })
     v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root_style }) { mut v =>
+        v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods {}, Msg.FitView { width: fit_w, height: fit_h })
         let title_style = v.style(ui.Style {
-            color: .Some(color_text()),
+            color: .Some(theme.text),
             font: ui.Font.aligned(16.0, ui.FACE_SEMIBOLD, .Left),
         })
         let sub_style = v.style(ui.Style {
-            color: .Some(color_muted()),
+            color: .Some(theme.muted),
             font: ui.Font.aligned(11.5, ui.FACE_REGULAR, .Left),
         })
         let header_style = v.style(ui.Style {
-            bg: .Some(color_surface_alt()),
+            bg: .Some(theme.surface_alt),
             pad: ui.Insets.xy(20.0, 12.0),
         })
         v.col("header", ui.Box { w: .Fill, gap: 4.0, style: header_style }) { mut v =>
             v.text("title", "Fascia  /  ${fascia.io.base_name(s.path)}", title_style)
             v.text("status", s.status, sub_style)
         }
-        let scroll_style = v.style(ui.Style { bg: .Some(color_bg()) })
+        let scroll_style = v.style(ui.Style { bg: .Some(theme.bg) })
         v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, style: scroll_style }) { mut v =>
             let stack_box = ui.Box {
                 w: .Fixed { pt: to_f32(cw) },
@@ -328,9 +411,44 @@ pub fn draw(_w: u64, s: AppState, mut v: ui.View<Msg>) {
             v.stack("diagram", stack_box) { mut v =>
                 emit_marks(s, mut v)
                 v.canvas_static("wires", ui.Size { w: to_f32(cw), h: to_f32(ch) }) { mut c =>
-                    paint_edges(l, mut c)
+                    paint_edges(s, mut c)
                 }
             }
+            v.on_click(Msg.PointerClick { x: s.pointer_x, y: s.pointer_y })
+            v.on_drag(|ev| match ev.kind {
+                .Start => Option<Msg>.Some(Msg.DragStart),
+                .Move => Option<Msg>.Some(Msg.DragPan {
+                    dx: ev.dx.to_f64(),
+                    dy: ev.dy.to_f64(),
+                }),
+                .End => Option<Msg>.Some(Msg.DragEnd {
+                    dx: ev.dx.to_f64(),
+                    dy: ev.dy.to_f64(),
+                }),
+                .Cancel => Option<Msg>.Some(Msg.DragEnd {
+                    dx: ev.dx.to_f64(),
+                    dy: ev.dy.to_f64(),
+                }),
+            })
+            v.on_input_masked(
+                ui.InputMask.of(.Move).with(.Leave).with(.Wheel),
+                |move ev| match ev.kind {
+                    .Move => ui.Reply.Send(Msg.PointerMove {
+                        x: ev.x.to_f64() - DIAGRAM_PAD,
+                        y: ev.y.to_f64() - DIAGRAM_PAD,
+                    }),
+                    .Leave => ui.Reply.Send(Msg.PointerLeave),
+                    .Wheel { dy, .. } => {
+                        let factor: f64 = if dy < 0.0 { 1.1 } else if dy > 0.0 { 1.0 / 1.1 } else { 1.0 }
+                        ui.Reply.Send(Msg.Zoom {
+                            x: ev.x.to_f64() - DIAGRAM_PAD,
+                            y: ev.y.to_f64() - DIAGRAM_PAD,
+                            factor,
+                        })
+                    }
+                    _ => ui.Reply.Pass,
+                },
+            )
         }
     }
 }

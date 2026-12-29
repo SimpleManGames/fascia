@@ -18,40 +18,86 @@ pub enum HitTarget {
     Connector(u64),
 }
 
+fn hit_point_in_rect(r: fascia.core.layout.Rect, p: fascia.core.layout.Point) -> bool {
+    std.f64.is_finite(p.x) && std.f64.is_finite(p.y)
+        && std.f64.is_finite(r.x) && std.f64.is_finite(r.y)
+        && std.f64.is_finite(r.w) && std.f64.is_finite(r.h)
+        && r.w >= 0.0 && r.h >= 0.0
+        && p.x >= r.x && p.x <= r.x + r.w
+        && p.y >= r.y && p.y <= r.y + r.h
+}
+
+fn hit_segment_dist_sq(
+    a: fascia.core.layout.Point,
+    b: fascia.core.layout.Point,
+    p: fascia.core.layout.Point,
+) -> f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = dx * dx + dy * dy
+    if !std.f64.is_finite(len2) || len2 <= 0.0 {
+        let ex = p.x - a.x
+        let ey = p.y - a.y
+        return ex * ex + ey * ey
+    }
+    let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2
+    let u = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    let cx = a.x + u * dx
+    let cy = a.y + u * dy
+    let ex = p.x - cx
+    let ey = p.y - cy
+    ex * ex + ey * ey
+}
+
 /// Hit-test a point in screen coordinates using `v` to convert it to world
-/// coordinates. Intended semantics: transform via `Viewport.screen_to_world`
-/// and test against the layout with screen-consistent connector tolerance
-/// (`CONNECTOR_HIT_TOLERANCE / zoom` world units).
-/// Seam placeholder: currently returns `.None`.
+/// coordinates. Connector tolerance is scaled by `1 / zoom` so it stays
+/// `CONNECTOR_HIT_TOLERANCE` screen points; invalid zoom falls back to 1.0.
 pub fn hit_test_screen(
-    _l: fascia.core.layout.Layout,
-    _v: Viewport,
-    _screen: fascia.core.layout.Point,
+    l: fascia.core.layout.Layout,
+    v: Viewport,
+    screen: fascia.core.layout.Point,
 ) -> HitTarget {
-    HitTarget.None
+    let z = if std.f64.is_finite(v.zoom) && v.zoom > 0.0 { v.zoom } else { 1.0 }
+    let world = v.screen_to_world(screen)
+    hit_test_world_at(l, world, CONNECTOR_HIT_TOLERANCE / z)
 }
 
 /// Hit-test a point in world (layout) coordinates using the default connector
-/// tolerance. Intended semantics: element boxes first (inclusive bounds, first
-/// match in layout order), then connector segments within
-/// `CONNECTOR_HIT_TOLERANCE` world units (first match in layout order),
-/// otherwise `.None`.
-/// Seam placeholder: currently returns `.None`.
+/// tolerance. Element boxes (inclusive bounds, first in layout order) take
+/// precedence over connector segments within `CONNECTOR_HIT_TOLERANCE` world
+/// units (first in layout order).
 pub fn hit_test_world(
-    _l: fascia.core.layout.Layout,
-    _world: fascia.core.layout.Point,
+    l: fascia.core.layout.Layout,
+    world: fascia.core.layout.Point,
 ) -> HitTarget {
-    HitTarget.None
+    hit_test_world_at(l, world, CONNECTOR_HIT_TOLERANCE)
 }
 
 /// Hit-test a world point with an explicit connector tolerance in world units.
-/// Intended semantics match `hit_test_world` with `tolerance` instead of
-/// `CONNECTOR_HIT_TOLERANCE`.
-/// Seam placeholder: currently returns `.None`.
 pub fn hit_test_world_at(
-    _l: fascia.core.layout.Layout,
-    _world: fascia.core.layout.Point,
-    _tolerance: f64,
+    l: fascia.core.layout.Layout,
+    world: fascia.core.layout.Point,
+    tolerance: f64,
 ) -> HitTarget {
+    if !std.f64.is_finite(world.x) || !std.f64.is_finite(world.y) {
+        return HitTarget.None
+    }
+    let i: u64 = 0u64
+    while i < l.nodes.len() {
+        if hit_point_in_rect(l.nodes[i].rect, world) {
+            return HitTarget.Element(i)
+        }
+        i += 1u64
+    }
+    let tol = if std.f64.is_finite(tolerance) && tolerance > 0.0 { tolerance } else { 0.0 }
+    let tol2 = tol * tol
+    let j: u64 = 0u64
+    while j < l.edges.len() {
+        let e = l.edges[j]
+        if hit_segment_dist_sq(e.from, e.to, world) <= tol2 {
+            return HitTarget.Connector(j)
+        }
+        j += 1u64
+    }
     HitTarget.None
 }

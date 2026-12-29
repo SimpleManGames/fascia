@@ -33,6 +33,122 @@ fn on_border(r: Rect, p: Point) -> bool {
     near_v || near_h
 }
 
+fn t17_layout_of(text: str) -> Layout {
+    auto_layout(fascia.core.plantuml.parse_document(text))
+}
+
+fn t17_check_geometry(l: Layout) {
+    assert rect_finite(l.bounds)
+    for n in l.nodes {
+        assert rect_finite(n.rect)
+        assert n.rect.x >= -0.001 && n.rect.y >= -0.001
+        assert n.rect.x + n.rect.w <= l.bounds.w + 0.001
+        assert n.rect.y + n.rect.h <= l.bounds.h + 0.001
+    }
+    let i: u64 = 0u64
+    while i < l.nodes.len() {
+        let j: u64 = i + 1u64
+        while j < l.nodes.len() {
+            assert !rects_overlap(l.nodes[i].rect, l.nodes[j].rect)
+            j += 1u64
+        }
+        i += 1u64
+    }
+    for e in l.edges {
+        assert std.f64.is_finite(e.from.x) && std.f64.is_finite(e.from.y)
+        assert std.f64.is_finite(e.to.x) && std.f64.is_finite(e.to.y)
+        assert on_border(l.nodes[e.from_ix].rect, e.from)
+        assert on_border(l.nodes[e.to_ix].rect, e.to)
+    }
+}
+
+fn t17_has_tight_bounds(l: Layout) -> bool {
+    if l.nodes.len() == 0u64 {
+        return l.bounds == Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+    let min_x = l.nodes[0].rect.x
+    let min_y = l.nodes[0].rect.y
+    let max_r = l.nodes[0].rect.x + l.nodes[0].rect.w
+    let max_b = l.nodes[0].rect.y + l.nodes[0].rect.h
+    for n in l.nodes {
+        if n.rect.x < min_x { min_x = n.rect.x }
+        if n.rect.y < min_y { min_y = n.rect.y }
+        if n.rect.x + n.rect.w > max_r { max_r = n.rect.x + n.rect.w }
+        if n.rect.y + n.rect.h > max_b { max_b = n.rect.y + n.rect.h }
+    }
+    near(l.bounds.x, 0.0) && near(l.bounds.y, 0.0)
+        && near(min_x, 0.0) && near(min_y, 0.0)
+        && near(max_r, l.bounds.x + l.bounds.w)
+        && near(max_b, l.bounds.y + l.bounds.h)
+}
+
+fn t17_edge_len_sq(e: Edge) -> f64 {
+    let dx = e.to.x - e.from.x
+    let dy = e.to.y - e.from.y
+    dx * dx + dy * dy
+}
+
+fn t17_edge_crosses(a: Edge, b: Edge, nodes: Vec<NodeBox>) -> bool {
+    if a.from_ix == b.from_ix || a.from_ix == b.to_ix || a.to_ix == b.from_ix || a.to_ix == b.to_ix {
+        return false
+    }
+    let af = Rect.center(nodes[a.from_ix].rect)
+    let at = Rect.center(nodes[a.to_ix].rect)
+    let bf = Rect.center(nodes[b.from_ix].rect)
+    let bt = Rect.center(nodes[b.to_ix].rect)
+    let same_dir = (af.y < at.y && bf.y < bt.y) || (af.y > at.y && bf.y > bt.y)
+    if !same_dir {
+        return false
+    }
+    if !near(af.y, bf.y) || !near(at.y, bt.y) {
+        return false
+    }
+    (af.x - bf.x) * (at.x - bt.x) < 0.0
+}
+
+fn t17_count_crossings(l: Layout) -> u64 {
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < l.edges.len() {
+        let j: u64 = i + 1u64
+        while j < l.edges.len() {
+            if t17_edge_crosses(l.edges[i], l.edges[j], l.nodes) {
+                count += 1u64
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    count
+}
+
+fn t17_layouts_equal(a: Layout, b: Layout) -> bool {
+    if a.bounds != b.bounds {
+        return false
+    }
+    if a.nodes.len() != b.nodes.len() {
+        return false
+    }
+    if a.edges.len() != b.edges.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.nodes.len() {
+        if a.nodes[i].id != b.nodes[i].id { return false }
+        if a.nodes[i].rect != b.nodes[i].rect { return false }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < a.edges.len() {
+        if a.edges[j].from_ix != b.edges[j].from_ix { return false }
+        if a.edges[j].to_ix != b.edges[j].to_ix { return false }
+        if a.edges[j].from != b.edges[j].from { return false }
+        if a.edges[j].to != b.edges[j].to { return false }
+        j += 1u64
+    }
+    true
+}
+
 test "fixture layout has finite in-bounds geometry and no overlapping boxes" provide { std.sys.Host } {
     let l = fixture_layout()?
     assert l.nodes.len() == 4u64
@@ -109,4 +225,147 @@ test "empty document yields an empty finite layout" {
     assert l.nodes.len() == 0u64
     assert l.edges.len() == 0u64
     assert l.bounds == Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+test "golden fixture layout is finite non-overlapping compact and direction-preserving" provide { std.sys.Host } {
+    let text = std.sys.Fs.read_text("examples/golden-path.puml")?
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.nodes.len() == 6u64
+    assert l.edges.len() == 6u64
+    t17_check_geometry(l)
+    assert t17_has_tight_bounds(l)
+    for e in l.edges {
+        let src = l.nodes[e.from_ix].rect
+        let dst = l.nodes[e.to_ix].rect
+        assert src.y < dst.y
+        assert e.to.y - e.from.y >= ROW_GAP - 0.001
+    }
+}
+
+test "layout is deterministic across fixtures and cyclic or crossing graphs" provide { std.sys.Host } {
+    let golden_text = std.sys.Fs.read_text("examples/golden-path.puml")?
+    let g1 = auto_layout(fascia.core.plantuml.parse_document(golden_text))
+    let g2 = auto_layout(fascia.core.plantuml.parse_document(golden_text))
+    assert t17_layouts_equal(g1, g2)
+
+    let cycle_text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\nclass D as d {\n}\na --> b\nb --> c\nc --> d\nd --> a\n@enduml\n"
+    let c1 = t17_layout_of(cycle_text)
+    let c2 = t17_layout_of(cycle_text)
+    assert t17_layouts_equal(c1, c2)
+
+    let crossing_text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\nclass D as d {\n}\na --> d\nb --> c\n@enduml\n"
+    let x1 = t17_layout_of(crossing_text)
+    let x2 = t17_layout_of(crossing_text)
+    assert t17_layouts_equal(x1, x2)
+}
+
+test "crossing reduction removes avoidable crossings on bipartite fixtures" {
+    let swap2 = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\nclass D as d {\n}\na --> d\nb --> c\n@enduml\n"
+    let l2 = t17_layout_of(swap2)
+    assert l2.nodes.len() == 4u64
+    assert l2.edges.len() == 2u64
+    t17_check_geometry(l2)
+    assert t17_has_tight_bounds(l2)
+    assert t17_count_crossings(l2) == 0u64
+
+    let reversal3 = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\nclass D as d {\n}\nclass E as e {\n}\nclass F as f {\n}\na --> f\nb --> e\nc --> d\n@enduml\n"
+    let l3 = t17_layout_of(reversal3)
+    assert l3.nodes.len() == 6u64
+    assert l3.edges.len() == 3u64
+    t17_check_geometry(l3)
+    assert t17_has_tight_bounds(l3)
+    assert t17_count_crossings(l3) == 0u64
+}
+
+test "coordinate assignment straightens adjacent edges and bounds edge length" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\nclass D as d {\n}\na --> d\nb --> c\n@enduml\n"
+    let l = t17_layout_of(text)
+    t17_check_geometry(l)
+    let total_sq: f64 = 0.0
+    for e in l.edges {
+        total_sq += t17_edge_len_sq(e)
+        let src = Rect.center(l.nodes[e.from_ix].rect)
+        let dst = Rect.center(l.nodes[e.to_ix].rect)
+        assert near(src.x, dst.x)
+        assert e.to.y - e.from.y >= ROW_GAP - 0.001
+    }
+    let allowed = l.edges.len().to_f64() * (ROW_GAP + 1.0) * (ROW_GAP + 1.0)
+    assert total_sq <= allowed + 0.001
+}
+
+test "cycle breaking produces compact acyclic rankings" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\nclass D as d {\n}\na --> b\nb --> c\nc --> d\nd --> a\n@enduml\n"
+    let l = t17_layout_of(text)
+    assert l.nodes.len() == 4u64
+    assert l.edges.len() == 4u64
+    t17_check_geometry(l)
+    assert t17_has_tight_bounds(l)
+
+    let max_h: f64 = 0.0
+    for n in l.nodes {
+        if n.rect.h > max_h {
+            max_h = n.rect.h
+        }
+    }
+    let allowed_h = 4.0 * max_h + 3.0 * ROW_GAP + 0.001
+    assert l.bounds.h <= allowed_h
+
+    let back: u64 = 0u64
+    for e in l.edges {
+        let sy = l.nodes[e.from_ix].rect.y
+        let ty = l.nodes[e.to_ix].rect.y
+        assert !near(sy, ty)
+        if sy > ty {
+            back += 1u64
+        }
+        assert test_absf(e.to.y - e.from.y) >= ROW_GAP - 0.001
+    }
+    assert back == 1u64
+}
+
+test "cycle breaking preserves acyclic tail direction and stays compact" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\nclass D as d {\n}\na --> b\nb --> c\nc --> a\nc --> d\n@enduml\n"
+    let l = t17_layout_of(text)
+    assert l.nodes.len() == 4u64
+    assert l.edges.len() == 4u64
+    t17_check_geometry(l)
+    assert t17_has_tight_bounds(l)
+
+    let max_h: f64 = 0.0
+    for n in l.nodes {
+        if n.rect.h > max_h {
+            max_h = n.rect.h
+        }
+    }
+    let allowed_h = 4.0 * max_h + 3.0 * ROW_GAP + 0.001
+    assert l.bounds.h <= allowed_h
+
+    let found_tail = false
+    for e in l.edges {
+        if e.from_ix == 2u64 && e.to_ix == 3u64 {
+            found_tail = true
+            assert l.nodes[e.from_ix].rect.y < l.nodes[e.to_ix].rect.y
+        }
+    }
+    assert found_tail
+}
+
+test "ranking respects relation direction on a fork-join DAG" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\nclass D as d {\n}\na --> b\na --> c\nb --> d\nc --> d\na --> d\n@enduml\n"
+    let l = t17_layout_of(text)
+    assert l.nodes.len() == 4u64
+    assert l.edges.len() == 5u64
+    t17_check_geometry(l)
+    assert t17_has_tight_bounds(l)
+
+    assert near(l.nodes[0].rect.y, 0.0)
+    assert l.nodes[0].rect.y < l.nodes[1].rect.y
+    assert l.nodes[0].rect.y < l.nodes[2].rect.y
+    assert near(l.nodes[1].rect.y, l.nodes[2].rect.y)
+    assert l.nodes[1].rect.y < l.nodes[3].rect.y
+    assert l.nodes[2].rect.y < l.nodes[3].rect.y
+    for e in l.edges {
+        assert l.nodes[e.from_ix].rect.y < l.nodes[e.to_ix].rect.y
+        assert e.to.y - e.from.y >= ROW_GAP - 0.001
+    }
 }

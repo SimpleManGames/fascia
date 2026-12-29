@@ -138,3 +138,553 @@ test "derived id is used when no alias is present" {
     assert els[0].id == "class:Plain"
     assert els[1].id == "interface:Port"
 }
+
+fn opt_str_is(value: Option<str>, want: str) -> bool {
+    match value {
+        .Some(actual) => actual == want,
+        .None => false,
+    }
+}
+
+fn opt_str_is_none(value: Option<str>) -> bool {
+    match value {
+        .Some(_) => false,
+        .None => true,
+    }
+}
+
+fn opt_vis_is(value: Option<fascia.core.ir.MemberVisibility>, want: fascia.core.ir.MemberVisibility) -> bool {
+    match value {
+        .Some(actual) => actual == want,
+        .None => false,
+    }
+}
+
+fn diagnostic_matches(doc: fascia.core.ir.Document, line: u32, severity: fascia.core.ir.Severity, message: str) -> bool {
+    for d in doc.diagnostics {
+        if d.line == line && d.severity == severity && d.message == message {
+            return true
+        }
+    }
+    false
+}
+
+priv fn member_matches(
+    m: fascia.core.ir.Member,
+    text: str,
+    visibility: Option<fascia.core.ir.MemberVisibility>,
+    kind: fascia.core.ir.MemberKind,
+    is_static: bool,
+    is_abstract: bool,
+) -> bool {
+    let vis_ok = match (m.visibility, visibility) {
+        (.Some(actual), .Some(want)) => actual == want,
+        (.None, .None) => true,
+        _ => false,
+    }
+    vis_ok && m.text == text && m.kind == kind && m.is_static == is_static && m.is_abstract == is_abstract
+}
+
+test "parse packages, namespaces, stereotypes, and qualified elements" {
+    let text = "@startuml\npackage auth <<layer>> as auth_pkg {\n  class Session as session {\n    +id: SessionId\n  }\n  namespace internal <<infra>> {\n    class Token\n  }\n}\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+
+    let pkgs = fascia.core.ir.Document.packages(doc)
+    assert pkgs.len() == 2u64
+    let p0 = pkgs[0]
+    assert p0.kind == .Package
+    assert p0.name == "auth"
+    assert opt_str_is(p0.alias, "auth_pkg")
+    assert p0.stereotypes.len() == 1u64
+    assert p0.stereotypes[0] == "layer"
+    assert p0.qualified_name == "auth"
+    assert p0.id == "auth_pkg"
+    assert p0.line == 2u32
+    let p1 = pkgs[1]
+    assert p1.kind == .Namespace
+    assert p1.name == "internal"
+    assert opt_str_is_none(p1.alias)
+    assert p1.stereotypes.len() == 1u64
+    assert p1.stereotypes[0] == "infra"
+    assert p1.qualified_name == "auth.internal"
+    assert p1.id == "namespace:auth.internal"
+    assert p1.line == 6u32
+
+    let els = fascia.core.ir.Document.elements(doc)
+    assert els.len() == 2u64
+    let e0 = els[0]
+    assert e0.kind == .Class
+    assert e0.name == "Session"
+    assert opt_str_is(e0.alias, "session")
+    assert e0.stereotypes.len() == 0u64
+    assert e0.package_path.len() == 1u64
+    assert e0.package_path[0] == "auth"
+    assert e0.qualified_name == "auth.Session"
+    assert e0.id == "session"
+    assert e0.line == 3u32
+    assert e0.members.len() == 1u64
+    assert member_matches(e0.members[0], "+id: SessionId", .Some(.Public), .Field, false, false)
+    let e1 = els[1]
+    assert e1.kind == .Class
+    assert e1.name == "Token"
+    assert opt_str_is_none(e1.alias)
+    assert e1.stereotypes.len() == 0u64
+    assert e1.package_path.len() == 2u64
+    assert e1.package_path[0] == "auth"
+    assert e1.package_path[1] == "internal"
+    assert e1.qualified_name == "auth.internal.Token"
+    assert e1.id == "class:auth.internal.Token"
+    assert e1.line == 7u32
+
+    assert doc.items.len() == 6u64
+    if doc.items[0] is .PackageStart(p) {
+        assert p.name == "auth"
+        assert p.line == 2u32
+    } else {
+        assert false
+    }
+    if doc.items[1] is .Element(e) {
+        assert e.name == "Session"
+    } else {
+        assert false
+    }
+    if doc.items[2] is .PackageStart(p) {
+        assert p.name == "internal"
+        assert p.line == 6u32
+    } else {
+        assert false
+    }
+    if doc.items[3] is .Element(e) {
+        assert e.name == "Token"
+    } else {
+        assert false
+    }
+    if doc.items[4] is .PackageEnd(line) {
+        assert line == 8u32
+    } else {
+        assert false
+    }
+    if doc.items[5] is .PackageEnd(line) {
+        assert line == 9u32
+    } else {
+        assert false
+    }
+
+    if fascia.core.ir.Document.find_element_index(doc, "auth.Session") is .Some(ix) {
+        assert ix == 0u64
+    } else {
+        assert false
+    }
+    if fascia.core.ir.Document.find_element_index(doc, "auth.internal.Token") is .Some(ix) {
+        assert ix == 1u64
+    } else {
+        assert false
+    }
+    if fascia.core.ir.Document.find_package_index(doc, "auth.internal") is .Some(ix) {
+        assert ix == 1u64
+    } else {
+        assert false
+    }
+}
+
+test "empty package blocks and bare package headers parse" {
+    let text = "@startuml\npackage empty {\n}\nnamespace bare\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    assert fascia.core.ir.Document.element_count(doc) == 0u64
+    let pkgs = fascia.core.ir.Document.packages(doc)
+    assert pkgs.len() == 2u64
+    let p0 = pkgs[0]
+    assert p0.kind == .Package
+    assert p0.name == "empty"
+    assert opt_str_is_none(p0.alias)
+    assert p0.stereotypes.len() == 0u64
+    assert p0.qualified_name == "empty"
+    assert p0.id == "package:empty"
+    assert p0.line == 2u32
+    let p1 = pkgs[1]
+    assert p1.kind == .Namespace
+    assert p1.name == "bare"
+    assert opt_str_is_none(p1.alias)
+    assert p1.stereotypes.len() == 0u64
+    assert p1.qualified_name == "bare"
+    assert p1.id == "namespace:bare"
+    assert p1.line == 4u32
+}
+
+test "unclosed package block reports an error and keeps contents" {
+    let text = "@startuml\npackage auth {\n  class Session as session {\n  }\n"
+    let doc = parse_document(text)
+    assert fascia.core.ir.Document.has_errors(doc)
+    assert diagnostic_matches(doc, 2u32, .Error, "unclosed package block")
+    let pkgs = fascia.core.ir.Document.packages(doc)
+    assert pkgs.len() == 1u64
+    assert pkgs[0].name == "auth"
+    let els = fascia.core.ir.Document.elements(doc)
+    assert els.len() == 1u64
+    assert els[0].name == "Session"
+    assert els[0].package_path.len() == 1u64
+    assert els[0].package_path[0] == "auth"
+}
+
+test "stray closing brace at top level stays opaque with a warning" {
+    let text = "@startuml\nclass A as a {\n}\n}\n@enduml\n"
+    let doc = parse_document(text)
+    assert fascia.core.ir.Document.element_count(doc) == 1u64
+    assert doc.diagnostics.len() == 1u64
+    assert doc.diagnostics[0].severity == .Warning
+    assert doc.diagnostics[0].line == 4u32
+    assert doc.diagnostics[0].message == "unsupported line preserved"
+    let saw = false
+    for item in doc.items {
+        if item is .Raw(raw) {
+            if raw.kind == .Opaque && raw.text == "}" {
+                saw = true
+            }
+        }
+    }
+    assert saw
+}
+
+test "malformed braces produce diagnostics without trapping" {
+    let text = "@startuml\n}\npackage broken {\n  class X {\n}\n"
+    let doc = parse_document(text)
+    assert fascia.core.ir.Document.has_errors(doc)
+    assert doc.diagnostics.len() >= 2u64
+    assert fascia.core.ir.Document.packages(doc).len() == 1u64
+    assert fascia.core.ir.Document.element_count(doc) == 1u64
+}
+
+test "element stereotypes parse before and after as in source order" {
+    let text = "@startuml\nclass Session <<entity>> <<aggregate>> as session {\n}\nclass After as after <<service>> {\n}\nclass Tagged <<entity>> <<value>> {\n}\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    let els = fascia.core.ir.Document.elements(doc)
+    assert els.len() == 3u64
+    let e0 = els[0]
+    assert e0.name == "Session"
+    assert opt_str_is(e0.alias, "session")
+    assert e0.stereotypes.len() == 2u64
+    assert e0.stereotypes[0] == "entity"
+    assert e0.stereotypes[1] == "aggregate"
+    assert e0.line == 2u32
+    let e1 = els[1]
+    assert e1.name == "After"
+    assert opt_str_is(e1.alias, "after")
+    assert e1.stereotypes.len() == 1u64
+    assert e1.stereotypes[0] == "service"
+    assert e1.line == 4u32
+    let e2 = els[2]
+    assert e2.name == "Tagged"
+    assert opt_str_is_none(e2.alias)
+    assert e2.stereotypes.len() == 2u64
+    assert e2.stereotypes[0] == "entity"
+    assert e2.stereotypes[1] == "value"
+    assert e2.id == "class:Tagged"
+    assert e2.line == 6u32
+}
+
+test "malformed element stereotype header falls back to opaque" {
+    let text = "@startuml\nclass Broken <<entity\n@enduml\n"
+    let doc = parse_document(text)
+    assert fascia.core.ir.Document.element_count(doc) == 0u64
+    assert doc.diagnostics.len() == 1u64
+    assert doc.diagnostics[0].severity == .Warning
+    assert doc.diagnostics[0].line == 2u32
+    assert doc.diagnostics[0].message == "unsupported line preserved"
+    let saw = false
+    for item in doc.items {
+        if item is .Raw(raw) {
+            if raw.kind == .Opaque && raw.text == "class Broken <<entity" {
+                saw = true
+            }
+        }
+    }
+    assert saw
+}
+
+test "member visibility, modifiers, kinds, and text are classified" {
+    let text = "@startuml\nclass Members as m {\n  +publicField: int\n\n  -privateField: int\n  #protectedMethod(): ()\n  ~packageField: str\n  noPrefix: int\n  +{static} counter: int\n  + {static} spaced: int\n  {abstract} void methods()\n  + {static} {abstract} mix(): ()\n  +  kept   spacing : int\n}\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    let els = fascia.core.ir.Document.elements(doc)
+    assert els.len() == 1u64
+    let members = els[0].members
+    assert members.len() == 10u64
+    assert member_matches(members[0], "+publicField: int", .Some(.Public), .Field, false, false)
+    assert member_matches(members[1], "-privateField: int", .Some(.Private), .Field, false, false)
+    assert member_matches(members[2], "#protectedMethod(): ()", .Some(.Protected), .Method, false, false)
+    assert member_matches(members[3], "~packageField: str", .Some(.PackagePrivate), .Field, false, false)
+    assert member_matches(members[4], "noPrefix: int", .None, .Field, false, false)
+    assert member_matches(members[5], "+{static} counter: int", .Some(.Public), .Field, true, false)
+    assert member_matches(members[6], "+ {static} spaced: int", .Some(.Public), .Field, true, false)
+    assert member_matches(members[7], "{abstract} void methods()", .None, .Method, false, true)
+    assert member_matches(members[8], "+ {static} {abstract} mix(): ()", .Some(.Public), .Method, true, true)
+    assert member_matches(members[9], "+  kept   spacing : int", .Some(.Public), .Field, false, false)
+}
+
+test "enum constants classify as fields" {
+    let text = "@startuml\nenum Status as status {\n  Active\n  +failed(): bool\n}\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    let els = fascia.core.ir.Document.elements(doc)
+    assert els.len() == 1u64
+    assert els[0].kind == .Enum
+    let members = els[0].members
+    assert members.len() == 2u64
+    assert member_matches(members[0], "Active", .None, .Field, false, false)
+    assert member_matches(members[1], "+failed(): bool", .Some(.Public), .Method, false, false)
+}
+
+test "all documented relation arrows map to semantic kinds" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\na <|-- b\na --|> b\na <|.. b\na ..|> b\na o-- b\na --o b\na o.. b\na ..o b\na *-- b\na --* b\na *.. b\na ..* b\na --> b\na <-- b\na -- b\na ..> b\na <.. b\na .. b\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    let rels = fascia.core.ir.Document.relations(doc)
+    assert rels.len() == 18u64
+    let arrows = ["<|--", "--|>", "<|..", "..|>", "o--", "--o", "o..", "..o", "*--", "--*", "*..", "..*", "-->", "<--", "--", "..>", "<..", ".."]
+    let kinds = [
+        fascia.core.ir.RelationKind.Extension,
+        fascia.core.ir.RelationKind.Extension,
+        fascia.core.ir.RelationKind.Realization,
+        fascia.core.ir.RelationKind.Realization,
+        fascia.core.ir.RelationKind.Aggregation,
+        fascia.core.ir.RelationKind.Aggregation,
+        fascia.core.ir.RelationKind.Aggregation,
+        fascia.core.ir.RelationKind.Aggregation,
+        fascia.core.ir.RelationKind.Composition,
+        fascia.core.ir.RelationKind.Composition,
+        fascia.core.ir.RelationKind.Composition,
+        fascia.core.ir.RelationKind.Composition,
+        fascia.core.ir.RelationKind.Association,
+        fascia.core.ir.RelationKind.Association,
+        fascia.core.ir.RelationKind.Association,
+        fascia.core.ir.RelationKind.Dependency,
+        fascia.core.ir.RelationKind.Dependency,
+        fascia.core.ir.RelationKind.Dependency,
+    ]
+    assert arrows.len() == 18u64
+    assert kinds.len() == 18u64
+    let i: u64 = 0u64
+    while i < rels.len() {
+        assert rels[i].arrow == arrows[i]
+        assert rels[i].kind == kinds[i]
+        i += 1u64
+    }
+}
+
+test "relation kinds keep multiplicities and labels" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\na \"1\" o-- \"0..*\" b : stores\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    let rels = fascia.core.ir.Document.relations(doc)
+    assert rels.len() == 1u64
+    let r = rels[0]
+    assert r.left == "a"
+    assert opt_str_is(r.left_card, "1")
+    assert r.arrow == "o--"
+    assert r.kind == .Aggregation
+    assert opt_str_is(r.right_card, "0..*")
+    assert r.right == "b"
+    assert opt_str_is(r.label, "stores")
+    assert r.line == 6u32
+}
+
+test "qualified relation endpoints resolve inside packages" {
+    let text = "@startuml\npackage auth {\n  class Session as session {\n  }\n  namespace internal {\n    class Token {\n    }\n  }\n}\nauth.Session --> auth.internal.Token : uses\nsession ..> auth.internal.Token : has\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    let rels = fascia.core.ir.Document.relations(doc)
+    assert rels.len() == 2u64
+    let r0 = rels[0]
+    assert r0.left == "auth.Session"
+    assert r0.right == "auth.internal.Token"
+    assert r0.arrow == "-->"
+    assert r0.kind == .Association
+    let r1 = rels[1]
+    assert r1.left == "session"
+    assert r1.right == "auth.internal.Token"
+    assert r1.arrow == "..>"
+    assert r1.kind == .Dependency
+    assert opt_str_is(r1.label, "has")
+    if fascia.core.ir.Document.find_element_index(doc, "auth.Session") is .Some(ix) {
+        assert ix == 0u64
+    } else {
+        assert false
+    }
+    if fascia.core.ir.Document.find_element_index(doc, "auth.internal.Token") is .Some(ix) {
+        assert ix == 1u64
+    } else {
+        assert false
+    }
+    if fascia.core.ir.Document.find_package_index(doc, "auth.internal") is .Some(ix) {
+        assert ix == 1u64
+    } else {
+        assert false
+    }
+}
+
+test "inline notes parse all four anchor positions" {
+    let text = "@startuml\nclass Session as session {\n}\nnote left of session : left text\nnote right of session : right text\nnote top of session : top text\nnote bottom of session : bottom text\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    let notes = fascia.core.ir.Document.notes(doc)
+    assert notes.len() == 4u64
+
+    let n0 = notes[0]
+    assert n0.position == .Left
+    assert n0.target == "session"
+    assert n0.lines.len() == 1u64
+    assert n0.lines[0] == "left text"
+    assert !n0.is_block
+    assert n0.line == 4u32
+    let n1 = notes[1]
+    assert n1.position == .Right
+    assert n1.target == "session"
+    assert n1.lines.len() == 1u64
+    assert n1.lines[0] == "right text"
+    assert !n1.is_block
+    assert n1.line == 5u32
+    let n2 = notes[2]
+    assert n2.position == .Top
+    assert n2.target == "session"
+    assert n2.lines.len() == 1u64
+    assert n2.lines[0] == "top text"
+    assert !n2.is_block
+    assert n2.line == 6u32
+    let n3 = notes[3]
+    assert n3.position == .Bottom
+    assert n3.target == "session"
+    assert n3.lines.len() == 1u64
+    assert n3.lines[0] == "bottom text"
+    assert !n3.is_block
+    assert n3.line == 7u32
+}
+
+test "block notes parse package anchors trimmed lines and blank lines" {
+    let text = "@startuml\npackage auth {\n  class Session as session {\n  }\n}\nnote bottom of auth\n  first line\n\n  second line\nend note\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    assert fascia.core.ir.Document.element_count(doc) == 1u64
+    assert fascia.core.ir.Document.packages(doc).len() == 1u64
+    let notes = fascia.core.ir.Document.notes(doc)
+    assert notes.len() == 1u64
+    let n = notes[0]
+    assert n.position == .Bottom
+    assert n.target == "auth"
+    assert n.is_block
+    assert n.line == 6u32
+    assert n.lines.len() == 3u64
+    assert n.lines[0] == "first line"
+    assert n.lines[1] == ""
+    assert n.lines[2] == "second line"
+}
+
+test "unclosed note block reports an error at the note header and keeps the note" {
+    let text = "@startuml\nclass Session as session {\n}\nnote bottom of session\n  still open\n"
+    let doc = parse_document(text)
+    assert fascia.core.ir.Document.has_errors(doc)
+    assert diagnostic_matches(doc, 4u32, .Error, "unclosed note block")
+    let notes = fascia.core.ir.Document.notes(doc)
+    assert notes.len() == 1u64
+    let n = notes[0]
+    assert n.position == .Bottom
+    assert n.target == "session"
+    assert n.is_block
+    assert n.line == 4u32
+    assert n.lines.len() == 1u64
+    assert n.lines[0] == "still open"
+}
+
+test "unresolved note anchors warn and keep the note" {
+    let text = "@startuml\nclass Session as session {\n}\nnote right of ghost : attached\n@enduml\n"
+    let doc = parse_document(text)
+    assert !fascia.core.ir.Document.has_errors(doc)
+    assert doc.diagnostics.len() == 1u64
+    assert doc.diagnostics[0].severity == .Warning
+    assert doc.diagnostics[0].line == 4u32
+    assert doc.diagnostics[0].message.contains("ghost")
+    let notes = fascia.core.ir.Document.notes(doc)
+    assert notes.len() == 1u64
+    let n = notes[0]
+    assert n.target == "ghost"
+    assert n.lines.len() == 1u64
+    assert n.lines[0] == "attached"
+    assert !n.is_block
+}
+
+test "floating note aliases stay opaque with a warning" {
+    let text = "@startuml\nclass Foo as foo {\n}\nnote \"floating\" as N1\n@enduml\n"
+    let doc = parse_document(text)
+    assert fascia.core.ir.Document.element_count(doc) == 1u64
+    assert fascia.core.ir.Document.notes(doc).len() == 0u64
+    assert doc.diagnostics.len() == 1u64
+    assert doc.diagnostics[0].severity == .Warning
+    assert doc.diagnostics[0].line == 4u32
+    assert doc.diagnostics[0].message == "unsupported line preserved"
+    let saw = false
+    for item in doc.items {
+        if item is .Raw(raw) {
+            if raw.kind == .Opaque && raw.text == "note \"floating\" as N1" {
+                saw = true
+            }
+        }
+    }
+    assert saw
+}
+
+test "comments blanks and opaque lines keep order and exact text inside packages" {
+    let text = "@startuml\npackage auth {\n  ' package comment\n  skinparam monochrome true\n  class Session as session {\n    +id: SessionId\n  }\n\n  ' after blank\n}\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 1u64
+    assert doc.diagnostics[0].severity == .Warning
+    assert doc.diagnostics[0].line == 4u32
+    assert doc.diagnostics[0].message == "unsupported line preserved"
+    assert fascia.core.ir.Document.element_count(doc) == 1u64
+    assert fascia.core.ir.Document.packages(doc).len() == 1u64
+    assert doc.items.len() == 7u64
+    if doc.items[0] is .PackageStart(p) {
+        assert p.name == "auth"
+    } else {
+        assert false
+    }
+    if doc.items[1] is .Raw(raw) {
+        assert raw.kind == .Comment
+        assert raw.text == "  ' package comment"
+        assert raw.line == 3u32
+    } else {
+        assert false
+    }
+    if doc.items[2] is .Raw(raw) {
+        assert raw.kind == .Opaque
+        assert raw.text == "  skinparam monochrome true"
+        assert raw.line == 4u32
+    } else {
+        assert false
+    }
+    if doc.items[3] is .Element(e) {
+        assert e.name == "Session"
+    } else {
+        assert false
+    }
+    if doc.items[4] is .Raw(raw) {
+        assert raw.kind == .Blank
+        assert raw.text == ""
+        assert raw.line == 8u32
+    } else {
+        assert false
+    }
+    if doc.items[5] is .Raw(raw) {
+        assert raw.kind == .Comment
+        assert raw.text == "  ' after blank"
+        assert raw.line == 9u32
+    } else {
+        assert false
+    }
+    if doc.items[6] is .PackageEnd(line) {
+        assert line == 10u32
+    } else {
+        assert false
+    }
+}

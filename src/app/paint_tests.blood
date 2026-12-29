@@ -383,6 +383,186 @@ test "draw reflects hover and selection state with theme tokens" {
     assert paint_test_has_theme_token(selected, theme.selection_bg, theme.selection_border)
 }
 
+// ---- Real pointer-input routing through `ui.Scene` ----
+
+priv fn paint_input_state() -> AppState {
+    let diagram = fascia.io.parse_diagram(
+        "@startuml\nclass A as a {\n}\nclass VeryLongElementName as very_long_element {\n}\nA --> VeryLongElementName\n@enduml\n",
+    )
+    AppState {
+        path: "input.puml",
+        diagram,
+        status: "ready",
+    }
+}
+
+priv fn paint_input_on(
+    mut s: AppState,
+    move msg: Msg,
+    move cmds: ui.Cmds<Msg>,
+) -> ui.Cmds<Msg> {
+    fascia.app.update(mut s, move msg, mut cmds)
+    cmds
+}
+
+priv fn paint_input_near(a: f64, b: f64) -> bool {
+    let d = a - b
+    (if d < 0.0 { -d } else { d }) <= 1.0e-4
+}
+
+priv fn paint_input_world_point(x: f64, y: f64) -> fascia.core.layout.Point {
+    fascia.core.layout.Point { x, y }
+}
+
+priv fn paint_input_node_center(s: AppState, ix: u64) -> fascia.core.layout.Point {
+    let r = s.diagram.layout.nodes[ix].rect
+    paint_input_world_point(r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+priv fn paint_input_edge_midpoint(s: AppState, ix: u64) -> fascia.core.layout.Point {
+    let e = s.diagram.layout.edges[ix]
+    paint_input_world_point((e.from.x + e.to.x) / 2.0, (e.from.y + e.to.y) / 2.0)
+}
+
+// Converts a world point to window input coordinates. `diagram`'s local paint
+// coordinates are `viewport.world_to_screen(world) + DIAGRAM_PAD`, and the
+// stack's presented rect is its window origin.
+priv fn paint_input_window_point(
+    stack_rect: ui.Rect,
+    viewport: Viewport,
+    world: fascia.core.layout.Point,
+) -> fascia.core.layout.Point {
+    let screen = viewport.world_to_screen(world)
+    paint_input_world_point(
+        stack_rect.x.to_f64() + screen.x + DIAGRAM_PAD,
+        stack_rect.y.to_f64() + screen.y + DIAGRAM_PAD,
+    )
+}
+
+test "real pointer tap selects node 0 with no prior pointer move" {
+    let state = paint_input_state()
+    let w = ui.Scene.open<Msg>(64u64, 1120.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, paint_test_draw)
+    let stack_id = ui.key("root").child("scroll").child("diagram")
+    let .Some(stack_rect) = w.rect_of(stack_id) else { assert false; return }
+
+    let center = paint_input_node_center(state, 0u64)
+    let pt = paint_input_window_point(stack_rect, state.viewport, center)
+    w.input_with(
+        mut state,
+        ui.Input.Down { x: pt.x.to_f32(), y: pt.y.to_f32() },
+        paint_test_draw,
+        paint_input_on,
+    )
+    w.input_with(
+        mut state,
+        ui.Input.Up { x: pt.x.to_f32(), y: pt.y.to_f32() },
+        paint_test_draw,
+        paint_input_on,
+    )
+    assert state.selection == HitTarget.Element(0u64)
+}
+
+test "real pointer click uses the click coordinates rather than stale pointer state" {
+    let state = paint_input_state()
+    let w = ui.Scene.open<Msg>(64u64, 1120.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, paint_test_draw)
+    let stack_id = ui.key("root").child("scroll").child("diagram")
+    let .Some(stack_rect) = w.rect_of(stack_id) else { assert false; return }
+
+    // Move over node 0 first so the stored pointer position points at node 0.
+    let p0 = paint_input_window_point(stack_rect, state.viewport, paint_input_node_center(state, 0u64))
+    w.input_with(
+        mut state,
+        ui.Input.Move { x: p0.x.to_f32(), y: p0.y.to_f32() },
+        paint_test_draw,
+        paint_input_on,
+    )
+    assert state.hover == HitTarget.Element(0u64)
+
+    // Now click node 1 without moving the pointer there first.
+    let p1 = paint_input_window_point(stack_rect, state.viewport, paint_input_node_center(state, 1u64))
+    w.input_with(
+        mut state,
+        ui.Input.Down { x: p1.x.to_f32(), y: p1.y.to_f32() },
+        paint_test_draw,
+        paint_input_on,
+    )
+    w.input_with(
+        mut state,
+        ui.Input.Up { x: p1.x.to_f32(), y: p1.y.to_f32() },
+        paint_test_draw,
+        paint_input_on,
+    )
+    assert state.selection == HitTarget.Element(1u64)
+}
+
+test "real pointer click on a connector selects the connector" {
+    let state = paint_input_state()
+    let w = ui.Scene.open<Msg>(64u64, 1120.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, paint_test_draw)
+    let stack_id = ui.key("root").child("scroll").child("diagram")
+    let .Some(stack_rect) = w.rect_of(stack_id) else { assert false; return }
+
+    let mid = paint_input_edge_midpoint(state, 0u64)
+    let pt = paint_input_window_point(stack_rect, state.viewport, mid)
+    w.input_with(
+        mut state,
+        ui.Input.Down { x: pt.x.to_f32(), y: pt.y.to_f32() },
+        paint_test_draw,
+        paint_input_on,
+    )
+    w.input_with(
+        mut state,
+        ui.Input.Up { x: pt.x.to_f32(), y: pt.y.to_f32() },
+        paint_test_draw,
+        paint_input_on,
+    )
+    assert state.selection == HitTarget.Connector(0u64)
+}
+
+test "real pointer drag pans the viewport without selecting" {
+    let state = paint_input_state()
+    let w = ui.Scene.open<Msg>(64u64, 1120.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, paint_test_draw)
+    let stack_id = ui.key("root").child("scroll").child("diagram")
+    let .Some(stack_rect) = w.rect_of(stack_id) else { assert false; return }
+
+    let start = paint_input_window_point(stack_rect, state.viewport, paint_input_node_center(state, 0u64))
+    let dx = 35.0
+    let dy = 20.0
+    w.input_with(
+        mut state,
+        ui.Input.Down { x: start.x.to_f32(), y: start.y.to_f32() },
+        paint_test_draw,
+        paint_input_on,
+    )
+    w.input_with(
+        mut state,
+        ui.Input.Move { x: (start.x + dx).to_f32(), y: (start.y + dy).to_f32() },
+        paint_test_draw,
+        paint_input_on,
+    )
+    w.input_with(
+        mut state,
+        ui.Input.Up { x: (start.x + dx).to_f32(), y: (start.y + dy).to_f32() },
+        paint_test_draw,
+        paint_input_on,
+    )
+    assert paint_input_near(state.viewport.pan_x, dx)
+    assert paint_input_near(state.viewport.pan_y, dy)
+    assert paint_input_near(state.viewport.zoom, 1.0)
+    assert state.selection == HitTarget.None
+}
+
 test "draw reflects connector hover and selection state" {
     let base = paint_test_capture(paint_test_state(
         Viewport.identity(),

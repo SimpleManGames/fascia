@@ -4,14 +4,21 @@ namespace fascia.app
 pub enum Msg {
     Poll,
     Quit,
+    /// Primary pointer pressed at screen point `(x, y)` over the diagram
+    /// canvas; starts a potential tap-or-drag gesture.
+    PointerDown { x: f64, y: f64 },
     /// Pointer moved to screen point `(x, y)` over the diagram canvas; updates
-    /// hover via `hit_test_screen` against the current layout and viewport.
+    /// hover via `hit_test_screen` and pans the viewport while the primary
+    /// pointer is held.
     PointerMove { x: f64, y: f64 },
-    /// Pointer left the diagram canvas; clears hover.
+    /// Pointer left the diagram canvas; clears hover and ends any gesture.
     PointerLeave,
-    /// Pointer clicked at screen point `(x, y)` over the diagram canvas;
-    /// updates the selected element/connector via `hit_test_screen`.
+    /// Primary pointer released at screen point `(x, y)` over the diagram
+    /// canvas: selects via `hit_test_screen` for a tap, or finishes a pan with
+    /// no selection change when the pointer moved.
     PointerClick { x: f64, y: f64 },
+    /// Active pointer gesture cancelled; ends any press/drag state.
+    PointerCancel,
     /// Pan the viewport by a screen-space delta `(dx, dy)`.
     Pan { dx: f64, dy: f64 },
     /// Zoom by `factor` around screen anchor `(x, y)`.
@@ -20,21 +27,14 @@ pub enum Msg {
     FitView { width: f64, height: f64 },
     /// Clear the selected element/connector.
     ClearSelection,
-    /// Start a pointer drag pan (resets the cumulative drag origin).
-    DragStart,
-    /// Drag pan by cumulative `(dx, dy)` from the drag start.
-    DragPan { dx: f64, dy: f64 },
-    /// End/cancel a pointer drag pan, applying any final cumulative delta.
-    DragEnd { dx: f64, dy: f64 },
 }
 
 /// UI state for the diagram: diagram path, current parsed+laid-out diagram,
 /// one-line status message, and the M2 view state (viewport, hover and
 /// selection hit targets). `pointer_x`/`pointer_y` hold the last pointer
-/// position in viewport screen coordinates; `drag_x`/`drag_y` track the last
-/// cumulative drag delta for incremental panning. The watcher lives outside
-/// this struct (it is linear and borrowed by the runner's update closure in
-/// main).
+/// position in viewport screen coordinates; `pointer_down`/`dragging` track an
+/// active primary-button tap-or-drag gesture. The watcher lives outside this
+/// struct (it is linear and borrowed by the runner's update closure in main).
 pub struct AppState {
     pub path: str,
     pub diagram: fascia.io.Diagram,
@@ -44,36 +44,66 @@ pub struct AppState {
     pub selection: HitTarget = HitTarget.None,
     pub pointer_x: f64 = 0.0,
     pub pointer_y: f64 = 0.0,
-    pub drag_x: f64 = 0.0,
-    pub drag_y: f64 = 0.0,
+    pub pointer_down: bool = false,
+    pub dragging: bool = false,
 }
 
 /// Apply a message to the view state and collect any runner commands.
 /// `Poll` is a no-op here (main handles watcher polling separately).
 /// `Quit` asks the runner to exit; view messages update `viewport`, `hover`
-/// and `selection` through the pure viewport/hit-test seam. Seam stage: the
-/// viewport/hit-test functions are placeholders, so the view state transitions
-/// do not yet produce the documented behaviour.
+/// and `selection` through the pure viewport/hit-test seam.
 pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Quit => cmds.quit(),
         .Poll => {}
-        .PointerMove { x, y } => {
+        .PointerDown { x, y } => {
             let l = s.diagram.layout
             let p = fascia.core.layout.Point { x, y }
             s.pointer_x = x
             s.pointer_y = y
+            s.pointer_down = true
+            s.dragging = false
+            s.hover = hit_test_screen(l, s.viewport, p)
+        }
+        .PointerMove { x, y } => {
+            let dx = x - s.pointer_x
+            let dy = y - s.pointer_y
+            if s.pointer_down && (dx != 0.0 || dy != 0.0) {
+                s.dragging = true
+                s.viewport = Viewport.pan_by(s.viewport, dx, dy)
+            }
+            s.pointer_x = x
+            s.pointer_y = y
+            let l = s.diagram.layout
+            let p = fascia.core.layout.Point { x, y }
             s.hover = hit_test_screen(l, s.viewport, p)
         }
         .PointerLeave => {
+            s.pointer_down = false
+            s.dragging = false
             s.hover = HitTarget.None
         }
         .PointerClick { x, y } => {
-            let l = s.diagram.layout
-            let p = fascia.core.layout.Point { x, y }
+            let dx = x - s.pointer_x
+            let dy = y - s.pointer_y
+            let was_drag = s.pointer_down && (s.dragging || dx != 0.0 || dy != 0.0)
+            s.pointer_down = false
+            s.dragging = false
+            if was_drag {
+                if dx != 0.0 || dy != 0.0 {
+                    s.viewport = Viewport.pan_by(s.viewport, dx, dy)
+                }
+            } else {
+                let l = s.diagram.layout
+                let p = fascia.core.layout.Point { x, y }
+                s.selection = hit_test_screen(l, s.viewport, p)
+            }
             s.pointer_x = x
             s.pointer_y = y
-            s.selection = hit_test_screen(l, s.viewport, p)
+        }
+        .PointerCancel => {
+            s.pointer_down = false
+            s.dragging = false
         }
         .Pan { dx, dy } => {
             s.viewport = Viewport.pan_by(s.viewport, dx, dy)
@@ -89,20 +119,6 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ClearSelection => {
             s.selection = HitTarget.None
-        }
-        .DragStart => {
-            s.drag_x = 0.0
-            s.drag_y = 0.0
-        }
-        .DragPan { dx, dy } => {
-            s.viewport = Viewport.pan_by(s.viewport, dx - s.drag_x, dy - s.drag_y)
-            s.drag_x = dx
-            s.drag_y = dy
-        }
-        .DragEnd { dx, dy } => {
-            s.viewport = Viewport.pan_by(s.viewport, dx - s.drag_x, dy - s.drag_y)
-            s.drag_x = 0.0
-            s.drag_y = 0.0
         }
     }
 }

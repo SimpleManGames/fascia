@@ -34,7 +34,10 @@ semantic relation kinds, and render-only notes.
 ### Comments and opaque lines
 
 - A line whose first non-space character is `'` is a comment, preserved
-  verbatim.
+  verbatim. This rule applies at item level (top level and inside package
+  blocks); inside an element body, every non-blank line other than the closing
+  `}` is a member line stored as trimmed text, so a `'`-prefixed line there
+  becomes member text (see Members) rather than being preserved as a comment.
 - Blank lines are preserved as blank raw lines in order.
 - Any line the parser does not recognize (for example `skinparam`, `!include`,
   a floating or aliased note, a note connector, malformed headers or
@@ -141,8 +144,12 @@ class Session as session {
 endpoint [ "left-card" ] arrow [ "right-card" ] endpoint [ : label ]
 ```
 
-- `endpoint` is an element name, alias/ID, or qualified name (a single token
-  with no spaces). Qualified endpoints resolve inside packages.
+- `endpoint` in source is an element name, explicit alias (the explicit alias
+  is the element ID), or qualified name only: a single token with no spaces
+  and no colon. Derived IDs such as `class:Foo` or `package:auth` cannot be
+  written as source references; a colon-containing token falls back to an
+  opaque line with the usual warning. Qualified endpoints resolve inside
+  packages.
 - Cards are double-quoted tokens (`"1"`, `"*"`, `"0..1"`); stored without
   quotes.
 - `arrow` is one of the documented arrows and determines the semantic
@@ -159,6 +166,9 @@ endpoint [ "left-card" ] arrow [ "right-card" ] endpoint [ : label ]
 
 - Optional ` : label` — the colon must be surrounded by spaces; the label is
   the trimmed remainder of the line and may contain spaces.
+- Any relation line containing `{` or `}` anywhere — including the label (for
+  example `a --> b : uses {x}`) — is outside the subset and falls back to an
+  opaque line with `unsupported line preserved`.
 
 Canonical relation formatting (single spaces, cards quoted, label after ` : `):
 
@@ -170,9 +180,10 @@ HmacSigner ..> Claims : signs
 ```
 
 Relation endpoints are validated after parsing: an endpoint that matches no
-element name, ID/alias, or qualified name produces a `Warning` diagnostic
-(`unknown element '<name>' in relation`). The relation is still kept in the
-model and re-emitted; layout ignores unresolved edges.
+element name, explicit alias (ID), or qualified name produces a `Warning`
+diagnostic (`unknown element '<name>' in relation`). Lookup internally also
+accepts derived IDs, but source syntax cannot express them. The relation is
+still kept in the model and re-emitted; layout ignores unresolved edges.
 
 ### Notes (render-only)
 
@@ -189,11 +200,16 @@ note <left|right|top|bottom> of <target>
 end note
 ```
 
-- `<target>` anchors to an element or package by name, alias/ID, or qualified
-  name.
+- `<target>` anchors to an element or package by name, explicit alias (ID), or
+  qualified name only: a single token with no spaces and no colon (same colon
+  restriction as relation endpoints; derived IDs cannot be written here).
 - Inline notes store one trimmed text line.
 - Block lines are trimmed; blank lines are preserved as empty lines in the
   note. The closing `end note` line is recognized after trimming.
+- Any note header line containing `{` or `}` anywhere — including inline note
+  text (for example `note right of a : use {static}`) — is outside the subset
+  and falls back to an opaque line with `unsupported line preserved`. Block
+  note body lines are not subject to this check.
 - Notes are render-only in this milestone and have no layout impact.
 - An unclosed note block at end of file reports an `Error`
   (`"unclosed note block"`) at its header line and still keeps the note.

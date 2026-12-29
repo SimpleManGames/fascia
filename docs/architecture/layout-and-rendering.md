@@ -11,7 +11,8 @@ The walking skeleton uses a deterministic layered layout, a deliberately
 simple ancestor of the M2 Sugiyama-style design:
 
 1. **Nodes.** Every parsed element becomes a node in document order.
-   Relations resolve endpoints by element name or alias.
+   Relations resolve endpoints via `Document.find_element_index`, which
+   matches element display name, alias/ID, or qualified name.
 2. **Node size.** Width = `max(MIN_W, 2*PAD_X + max_line_chars * CHAR_W)`
    where `max_line_chars` is the longest of the element name and its member
    lines. Height = `HEADER_H + max(1, member_count)*MEMBER_H + BOTTOM_PAD`.

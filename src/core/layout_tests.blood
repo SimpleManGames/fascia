@@ -907,3 +907,311 @@ test "determinism covers compartments, routes and edge boxes" provide { std.sys.
         ei += 1u64
     }
 }
+
+fn approx(a: f64, b: f64, tolerance: f64) -> bool {
+    test_absf(a - b) <= tolerance
+}
+
+fn rects_overlap_interior(a: Rect, b: Rect) -> bool {
+    let ax0 = a.x + 0.5
+    let ax1 = a.x + a.w - 0.5
+    let ay0 = a.y + 0.5
+    let ay1 = a.y + a.h - 0.5
+    let bx0 = b.x + 0.5
+    let bx1 = b.x + b.w - 0.5
+    let by0 = b.y + 0.5
+    let by1 = b.y + b.h - 0.5
+    if ax1 <= ax0 || ay1 <= ay0 || bx1 <= bx0 || by1 <= by0 {
+        return false
+    }
+    ax0 < bx1 && bx0 < ax1 && ay0 < by1 && by0 < ay1
+}
+
+test "face-aware glyph widths depend on glyph not just length" {
+    let wide = "WWWWWW"
+    let narrow = "iiiiii"
+    let reg_wide = measure_text_face(wide, MEMBER_FONT_SIZE, .Regular)
+    let reg_narrow = measure_text_face(narrow, MEMBER_FONT_SIZE, .Regular)
+    assert reg_wide.width > reg_narrow.width
+
+    let sem_wide = measure_text_face(wide, MEMBER_FONT_SIZE, .Semibold)
+    let sem_narrow = measure_text_face(narrow, MEMBER_FONT_SIZE, .Semibold)
+    assert sem_wide.width > sem_narrow.width
+
+    let med_wide = measure_text_face(wide, MEMBER_FONT_SIZE, .Medium)
+    let med_narrow = measure_text_face(narrow, MEMBER_FONT_SIZE, .Medium)
+    assert med_wide.width > med_narrow.width
+
+    // Mono advances are uniform per glyph.
+    let mono_wide = measure_text_face(wide, MEMBER_FONT_SIZE, .Mono)
+    let mono_narrow = measure_text_face(narrow, MEMBER_FONT_SIZE, .Mono)
+    assert near(mono_wide.width, mono_narrow.width)
+}
+
+test "face-aware widths differ by face for the same text" {
+    let narrow = measure_text_face("iiiiii", MEMBER_FONT_SIZE, .Regular)
+    let mono_narrow = measure_text_face("iiiiii", MEMBER_FONT_SIZE, .Mono)
+    assert mono_narrow.width > narrow.width
+
+    let mixed_regular = measure_text_face("SessionStore", MEMBER_FONT_SIZE, .Regular)
+    let mixed_semibold = measure_text_face("SessionStore", MEMBER_FONT_SIZE, .Semibold)
+    let mixed_medium = measure_text_face("SessionStore", MEMBER_FONT_SIZE, .Medium)
+    assert mixed_semibold.width > mixed_regular.width
+    assert mixed_medium.width != mixed_regular.width
+}
+
+test "face-aware line height includes font metrics and scales with font size" {
+    let small = measure_text_face("A", MEMBER_FONT_SIZE, .Regular)
+    let large = measure_text_face("A", NAME_FONT_SIZE, .Regular)
+    assert small.line_count == 1u64
+    assert small.height > MEMBER_FONT_SIZE
+    assert large.height > NAME_FONT_SIZE
+    assert large.height > small.height
+    assert large.width > small.width
+
+    let large_wide = measure_text_face("WWWWWW", 24.0, .Semibold)
+    let small_wide = measure_text_face("WWWWWW", 12.0, .Semibold)
+    assert large_wide.height > small_wide.height
+    assert large_wide.width > small_wide.width
+}
+
+test "measure_lines_face aggregates face widths and measured line height" {
+    let one: Vec<str> = []
+    one.push("WWWWWW")
+    let two: Vec<str> = []
+    two.push("WWWWWW")
+    two.push("iiiiii")
+    let single = measure_lines_face(one, MEMBER_FONT_SIZE, .Semibold)
+    let block = measure_lines_face(two, MEMBER_FONT_SIZE, .Semibold)
+    assert single.line_count == 1u64
+    assert block.line_count == 2u64
+    assert single.height > MEMBER_FONT_SIZE
+    assert block.height > single.height
+    assert near(block.width, single.width)
+
+    let mono_lines: Vec<str> = []
+    mono_lines.push("iiiiii")
+    let regular_lines: Vec<str> = []
+    regular_lines.push("iiiiii")
+    let mono_m = measure_lines_face(mono_lines, MEMBER_FONT_SIZE, .Mono)
+    let regular_m = measure_lines_face(regular_lines, MEMBER_FONT_SIZE, .Regular)
+    assert mono_m.width > regular_m.width
+
+    let regular_lines2: Vec<str> = []
+    regular_lines2.push("iiiiii")
+    let regular_m2 = measure_lines_face(regular_lines2, MEMBER_FONT_SIZE, .Regular)
+    assert regular_m == regular_m2
+}
+
+test "wrap_text_face wraps against face-specific advances" {
+    let word = "iiiiii"
+    let reg_w = measure_text_face(word, MEMBER_FONT_SIZE, .Regular).width
+    let mono_w = measure_text_face(word, MEMBER_FONT_SIZE, .Mono).width
+    let max_width = reg_w + (mono_w - reg_w) / 2.0
+    let reg_lines = wrap_text_face(word, max_width, MEMBER_FONT_SIZE, .Regular)
+    let mono_lines = wrap_text_face(word, max_width, MEMBER_FONT_SIZE, .Mono)
+    assert reg_lines.len() == 1u64
+    assert mono_lines.len() > 1u64
+    for line in mono_lines {
+        assert measure_text_face(line, MEMBER_FONT_SIZE, .Mono).width <= max_width + 0.001
+    }
+    assert std.text.join(mono_lines, "") == word
+}
+
+test "layout measures face-specific glyph widths for equal-length names" {
+    let ten_narrow = "iiiiiiiiii"
+    let ten_wide = "WWWWWWWWWW"
+    let narrow = "${ten_narrow}${ten_narrow}"
+    let wide = "${ten_wide}${ten_wide}"
+    assert narrow.len() == wide.len()
+    let text = "@startuml\nclass $narrow as narrow {\n}\nclass $wide as wide {\n}\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.nodes.len() == 2u64
+    let narrow_ix = find_node(l, "narrow")
+    assert narrow_ix < l.nodes.len()
+    let wide_ix = find_node(l, "wide")
+    assert wide_ix < l.nodes.len()
+    let narrow_node = l.nodes[narrow_ix]
+    let wide_node = l.nodes[wide_ix]
+    assert wide_node.rect.w > narrow_node.rect.w
+
+    assert wide_node.compartments.len() == 3u64
+    let wide_m = measure_lines_face(wide_node.compartments[0].lines, NAME_FONT_SIZE, .Semibold)
+    assert wide_node.rect.w >= wide_m.width - 0.001
+    let narrow_m = measure_lines_face(narrow_node.compartments[0].lines, NAME_FONT_SIZE, .Semibold)
+    assert narrow_node.rect.w >= narrow_m.width - 0.001
+}
+
+test "layout measures label and multiplicity boxes with their faces" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\na --> b : iiiiii\na --> b : WWWWWW\na \"iiiiii\" --> b\na \"WWWWWW\" --> b\na --> \"iiiiii\" b\na --> \"WWWWWW\" b\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.edges.len() == 6u64
+    assert l.edges[0].label_rect.is_some()
+    assert l.edges[1].label_rect.is_some()
+    assert l.edges[2].from_card_rect.is_some()
+    assert l.edges[3].from_card_rect.is_some()
+    assert l.edges[4].to_card_rect.is_some()
+    assert l.edges[5].to_card_rect.is_some()
+
+    let label_narrow = expect_rect(l.edges[0].label_rect)
+    let label_wide = expect_rect(l.edges[1].label_rect)
+    assert rect_finite(label_narrow)
+    assert rect_finite(label_wide)
+    assert label_narrow.w > 0.0 && label_narrow.h > 0.0
+    assert label_wide.w > 0.0 && label_wide.h > 0.0
+    assert label_wide.w > label_narrow.w
+    let label_metric = measure_text_face("WWWWWW", LABEL_FONT_SIZE, .Medium)
+    assert label_wide.w >= label_metric.width - 0.001
+    assert label_wide.h >= label_metric.height - 0.001
+
+    let from_narrow = expect_rect(l.edges[2].from_card_rect)
+    let from_wide = expect_rect(l.edges[3].from_card_rect)
+    let to_narrow = expect_rect(l.edges[4].to_card_rect)
+    let to_wide = expect_rect(l.edges[5].to_card_rect)
+    assert rect_finite(from_narrow)
+    assert rect_finite(from_wide)
+    assert rect_finite(to_narrow)
+    assert rect_finite(to_wide)
+    assert from_narrow.w > 0.0 && from_narrow.h > 0.0
+    assert from_wide.w > 0.0 && from_wide.h > 0.0
+    assert to_narrow.w > 0.0 && to_narrow.h > 0.0
+    assert to_wide.w > 0.0 && to_wide.h > 0.0
+    assert from_wide.w > from_narrow.w
+    assert to_wide.w > to_narrow.w
+    let card_metric = measure_text_face("WWWWWW", CARD_FONT_SIZE, .Regular)
+    assert from_wide.w >= card_metric.width - 0.001
+    assert from_wide.h >= card_metric.height - 0.001
+    assert to_wide.w >= card_metric.width - 0.001
+    assert to_wide.h >= card_metric.height - 0.001
+}
+
+test "compartment heights follow face-aware measured line heights" {
+    let chunk = "WWWWWWWWWW"
+    let long_name = "${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}"
+    let text = "@startuml\nclass $long_name as multi {\n}\nclass Short as single {\n}\nclass FieldOne as f1 {\n  +a: int\n}\nclass FieldThree as f3 {\n  +a: int\n  +b: int\n  +c: int\n}\nclass MethodOne as m1 {\n  +a(): ()\n}\nclass MethodTwo as m2 {\n  +a(): ()\n  +b(): ()\n}\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.nodes.len() == 6u64
+
+    for node in l.nodes {
+        assert node.compartments.len() == 3u64
+        let total_h = 0.0
+        let ci: u64 = 0u64
+        while ci < node.compartments.len() {
+            let c = node.compartments[ci]
+            let font = if c.kind == .Name { NAME_FONT_SIZE } else { MEMBER_FONT_SIZE }
+            let face: TextFace = if c.kind == .Name { TextFace.Semibold } else { TextFace.Mono }
+            let measured = measure_lines_face(c.lines, font, face)
+            assert c.rect.h >= measured.height - 0.001
+            total_h += c.rect.h
+            ci += 1u64
+        }
+        assert node.rect.h >= total_h - 0.001
+    }
+
+    let multi_ix = find_node(l, "multi")
+    let single_ix = find_node(l, "single")
+    let f1_ix = find_node(l, "f1")
+    let f3_ix = find_node(l, "f3")
+    let m1_ix = find_node(l, "m1")
+    let m2_ix = find_node(l, "m2")
+    assert multi_ix < l.nodes.len() && single_ix < l.nodes.len()
+    assert f1_ix < l.nodes.len() && f3_ix < l.nodes.len()
+    assert m1_ix < l.nodes.len() && m2_ix < l.nodes.len()
+
+    let multi_name = l.nodes[multi_ix].compartments[0]
+    let single_name = l.nodes[single_ix].compartments[0]
+    assert multi_name.lines.len() > single_name.lines.len()
+    let one_name_line: Vec<str> = []
+    one_name_line.push("Short")
+    let name_line_h = measure_lines_face(one_name_line, NAME_FONT_SIZE, .Semibold).height
+    let extra_name_lines = (multi_name.lines.len() - single_name.lines.len()).to_f64()
+    assert approx(multi_name.rect.h - single_name.rect.h, extra_name_lines * name_line_h, 0.01)
+
+    let f1_fields = l.nodes[f1_ix].compartments[1]
+    let f3_fields = l.nodes[f3_ix].compartments[1]
+    let one_field: Vec<str> = []
+    one_field.push("+a: int")
+    let field_line_h = measure_lines_face(one_field, MEMBER_FONT_SIZE, .Mono).height
+    let extra_fields = (f3_fields.lines.len() - f1_fields.lines.len()).to_f64()
+    assert approx(f3_fields.rect.h - f1_fields.rect.h, extra_fields * field_line_h, 0.01)
+
+    let m1_methods = l.nodes[m1_ix].compartments[2]
+    let m2_methods = l.nodes[m2_ix].compartments[2]
+    let one_method: Vec<str> = []
+    one_method.push("+a(): ()")
+    let method_line_h = measure_lines_face(one_method, MEMBER_FONT_SIZE, .Mono).height
+    let extra_methods = (m2_methods.lines.len() - m1_methods.lines.len()).to_f64()
+    assert approx(m2_methods.rect.h - m1_methods.rect.h, extra_methods * method_line_h, 0.01)
+}
+
+test "multi-node row detours avoid non-endpoint node interiors" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\nclass D as d {\n}\nclass E as e {\n}\nclass F as f {\n}\nclass G as g {\n}\nclass H as h {\n}\na --> h\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.nodes.len() == 8u64
+    assert l.edges.len() == 1u64
+    let e = l.edges[0]
+    assert e.route.len() >= 2u64
+    assert e.route[0] == e.from
+    assert e.route[e.route.len() - 1u64] == e.to
+    for p in e.route {
+        assert std.f64.is_finite(p.x) && std.f64.is_finite(p.y)
+    }
+    let ni: u64 = 0u64
+    while ni < l.nodes.len() {
+        if ni != e.from_ix && ni != e.to_ix {
+            let seg_i: u64 = 0u64
+            while seg_i + 1u64 < e.route.len() {
+                let p0 = e.route[seg_i]
+                let p1 = e.route[seg_i + 1u64]
+                assert !segment_hits_interior(p0, p1, l.nodes[ni].rect)
+                seg_i += 1u64
+            }
+        }
+        ni += 1u64
+    }
+}
+
+test "edge label box avoids node card interiors" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\na --> b\nb --> c\na --> c : skip\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.edges.len() == 3u64
+    assert l.edges[2].label_rect.is_some()
+    let label = expect_rect(l.edges[2].label_rect)
+    assert rect_finite(label)
+    assert label.w > 0.0 && label.h > 0.0
+    for node in l.nodes {
+        assert !rects_overlap_interior(label, node.rect)
+    }
+}
+
+test "multiplicity cards on side borders avoid node card interiors" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\nclass D as d {\n}\nclass E as e {\n}\nclass F as f {\n}\nclass G as g {\n}\nclass H as h {\n}\nclass I as i {\n}\nclass J as j {\n}\nclass T as t {\n}\na \"1\" --> \"*\" t\nj \"1\" --> \"*\" t\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.nodes.len() == 11u64
+    assert l.edges.len() == 2u64
+    let ei: u64 = 0u64
+    while ei < l.edges.len() {
+        let e = l.edges[ei]
+        let sr = l.nodes[e.from_ix].rect
+        let tr = l.nodes[e.to_ix].rect
+        // Both endpoints of these edges lie on a side (left/right) border.
+        assert near(e.from.x, sr.x) || near(e.from.x, sr.x + sr.w)
+        assert e.from.y > sr.y + 0.001 && e.from.y < sr.y + sr.h - 0.001
+        assert near(e.to.x, tr.x) || near(e.to.x, tr.x + tr.w)
+        assert e.to.y > tr.y + 0.001 && e.to.y < tr.y + tr.h - 0.001
+
+        assert e.from_card_rect.is_some()
+        assert e.to_card_rect.is_some()
+        let from_rect = expect_rect(e.from_card_rect)
+        let to_rect = expect_rect(e.to_card_rect)
+        assert rect_finite(from_rect)
+        assert rect_finite(to_rect)
+        assert from_rect.w > 0.0 && from_rect.h > 0.0
+        assert to_rect.w > 0.0 && to_rect.h > 0.0
+        for node in l.nodes {
+            assert !rects_overlap_interior(from_rect, node.rect)
+            assert !rects_overlap_interior(to_rect, node.rect)
+        }
+        ei += 1u64
+    }
+}

@@ -37,7 +37,13 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
                 el_alias = .None
                 el_members = []
             } else if trimmed.len() > 0u64 {
-                el_members.push(fascia.core.ir.Member { text: trimmed.clone() })
+                el_members.push(fascia.core.ir.Member {
+                    text: trimmed.clone(),
+                    visibility: .None,
+                    kind: .Field,
+                    is_static: false,
+                    is_abstract: false,
+                })
             }
         } else if trimmed.len() == 0u64 {
             doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Blank, text: clean.clone(), line: line_no }))
@@ -121,11 +127,15 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
 }
 
 fn make_element(kind: fascia.core.ir.ElementKind, name: str, alias: Option<str>, members: Vec<fascia.core.ir.Member>, line: u32) -> fascia.core.ir.Element {
-    let id = fascia.core.ir.element_id(kind, name, fascia.core.ir.clone_opt_str(alias))
+    let qualified_name = name.clone()
+    let id = fascia.core.ir.element_id(kind, qualified_name, fascia.core.ir.clone_opt_str(alias))
     fascia.core.ir.Element {
         kind,
         name: name.clone(),
         alias: fascia.core.ir.clone_opt_str(alias),
+        stereotypes: [],
+        package_path: [],
+        qualified_name,
         id,
         members: fascia.core.ir.clone_members(members),
         line,
@@ -302,6 +312,7 @@ fn parse_relation(trimmed: str) -> Option<fascia.core.ir.Relation> {
         left: left_name.clone(),
         left_card,
         arrow: toks[ai].clone(),
+        kind: .Association,
         right_card,
         right: right_name.clone(),
         label,

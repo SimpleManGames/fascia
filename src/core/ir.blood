@@ -29,9 +29,29 @@ pub fn ElementKind.tag(kind: ElementKind) -> str {
     }
 }
 
-/// One member line inside an element body (stored as trimmed text in v0).
+/// Visibility marker printed before a member.
+@derive(Copy, Eq, Show)
+pub enum MemberVisibility {
+    Public,
+    Protected,
+    PackagePrivate,
+    Private,
+}
+
+/// Whether a member line declares a field or a method.
+@derive(Copy, Eq, Show)
+pub enum MemberKind {
+    Field,
+    Method,
+}
+
+/// One member line inside an element body, with classification metadata.
 pub struct Member {
     pub text: str,
+    pub visibility: Option<MemberVisibility>,
+    pub kind: MemberKind,
+    pub is_static: bool,
+    pub is_abstract: bool,
 }
 
 /// A class/interface/enum declaration.
@@ -39,10 +59,60 @@ pub struct Element {
     pub kind: ElementKind,
     pub name: str,
     pub alias: Option<str>,
+    /// Stereotype names without `<< >>`, in source order.
+    pub stereotypes: Vec<str>,
+    /// Enclosing package/namespace path (empty at top level).
+    pub package_path: Vec<str>,
+    /// Package path plus name joined with `.` (just name at top level).
+    pub qualified_name: str,
     pub id: str,
     pub members: Vec<Member>,
     /// 1-based line of the header in the source file.
     pub line: u32,
+}
+
+/// Keyword spellings accepted for a package block.
+@derive(Copy, Eq, Show)
+pub enum PackageKind {
+    Package,
+    Namespace,
+}
+
+pub fn PackageKind.keyword(kind: PackageKind) -> str {
+    match kind {
+        .Package => "package",
+        .Namespace => "namespace",
+    }
+}
+
+pub fn PackageKind.tag(kind: PackageKind) -> str {
+    match kind {
+        .Package => "package",
+        .Namespace => "namespace",
+    }
+}
+
+/// A package/namespace header declaration.
+pub struct Package {
+    pub kind: PackageKind,
+    pub name: str,
+    pub alias: Option<str>,
+    pub stereotypes: Vec<str>,
+    pub qualified_name: str,
+    pub id: str,
+    /// 1-based line of the header in the source file.
+    pub line: u32,
+}
+
+/// Semantic category of a relation arrow.
+@derive(Copy, Eq, Show)
+pub enum RelationKind {
+    Association,
+    Dependency,
+    Aggregation,
+    Composition,
+    Extension,
+    Realization,
 }
 
 /// A relation line between two elements (endpoints are names or aliases).
@@ -50,9 +120,29 @@ pub struct Relation {
     pub left: str,
     pub left_card: Option<str>,
     pub arrow: str,
+    pub kind: RelationKind,
     pub right_card: Option<str>,
     pub right: str,
     pub label: Option<str>,
+    /// 1-based line in the source file.
+    pub line: u32,
+}
+
+/// Anchor side of a render-only note.
+@derive(Copy, Eq, Show)
+pub enum NotePosition {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// A render-only note attached to an element.
+pub struct Note {
+    pub position: NotePosition,
+    pub target: str,
+    pub lines: Vec<str>,
+    pub is_block: bool,
     /// 1-based line in the source file.
     pub line: u32,
 }
@@ -76,6 +166,9 @@ pub struct RawLine {
 pub enum Item {
     Element(Element),
     Relation(Relation),
+    PackageStart(Package),
+    PackageEnd(u32),
+    Note(Note),
     Raw(RawLine),
 }
 
@@ -99,12 +192,14 @@ pub struct Document {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Stable ID for an element without an explicit alias: `kind:name`.
-pub fn derived_id(kind: ElementKind, name: str) -> str {
-    "${kind.tag()}:$name"
+/// Stable ID for an element without an explicit alias:
+/// `kind:qualified_name` (just `kind:name` at top level).
+pub fn derived_id(kind: ElementKind, qualified_name: str) -> str {
+    "${kind.tag()}:$qualified_name"
 }
 
 /// Explicit alias wins; otherwise the deterministic derived ID is used.
+/// Callers with a package path pass the qualified name as `name`.
 pub fn element_id(kind: ElementKind, name: str, alias: Option<str>) -> str {
     match alias {
         .Some(a) => a.clone(),
@@ -112,13 +207,36 @@ pub fn element_id(kind: ElementKind, name: str, alias: Option<str>) -> str {
     }
 }
 
-/// Index of the element matching `ref_name` (by display name or ID/alias)
-/// in element order, or none.
+/// Explicit alias wins; otherwise `tag:qualified_name`.
+pub fn package_id(kind: PackageKind, qualified_name: str, alias: Option<str>) -> str {
+    match alias {
+        .Some(a) => a.clone(),
+        .None => "${kind.tag()}:$qualified_name",
+    }
+}
+
+/// Index of the element matching `ref_name` (by display name, ID/alias, or
+/// qualified name) in element order, or none.
 pub fn Document.find_element_index(doc: Document, ref_name: str) -> Option<u64> {
     let ix: u64 = 0u64
     for item in doc.items {
         if item is .Element(e) {
-            if e.name == ref_name || e.id == ref_name {
+            if e.name == ref_name || e.id == ref_name || e.qualified_name == ref_name {
+                return .Some(ix)
+            }
+            ix += 1u64
+        }
+    }
+    .None
+}
+
+/// Index of the package matching `ref_name` (by name, ID/alias, or qualified
+/// name) in package order, or none.
+pub fn Document.find_package_index(doc: Document, ref_name: str) -> Option<u64> {
+    let ix: u64 = 0u64
+    for item in doc.items {
+        if item is .PackageStart(p) {
+            if p.name == ref_name || p.id == ref_name || p.qualified_name == ref_name {
                 return .Some(ix)
             }
             ix += 1u64
@@ -161,14 +279,7 @@ pub fn Document.elements(doc: Document) -> Vec<Element> {
     let out: Vec<Element> = []
     for item in doc.items {
         if item is .Element(e) {
-            out.push(Element {
-                kind: e.kind,
-                name: e.name.clone(),
-                alias: clone_opt_str(e.alias),
-                id: e.id.clone(),
-                members: clone_members(e.members),
-                line: e.line,
-            })
+            out.push(clone_element(e))
         }
     }
     out
@@ -183,6 +294,7 @@ pub fn Document.relations(doc: Document) -> Vec<Relation> {
                 left: r.left.clone(),
                 left_card: clone_opt_str(r.left_card),
                 arrow: r.arrow.clone(),
+                kind: r.kind,
                 right_card: clone_opt_str(r.right_card),
                 right: r.right.clone(),
                 label: clone_opt_str(r.label),
@@ -193,10 +305,74 @@ pub fn Document.relations(doc: Document) -> Vec<Relation> {
     out
 }
 
+/// Collect the packages in document order.
+pub fn Document.packages(doc: Document) -> Vec<Package> {
+    let out: Vec<Package> = []
+    for item in doc.items {
+        if item is .PackageStart(p) {
+            out.push(Package {
+                kind: p.kind,
+                name: p.name.clone(),
+                alias: clone_opt_str(p.alias),
+                stereotypes: clone_strs(p.stereotypes),
+                qualified_name: p.qualified_name.clone(),
+                id: p.id.clone(),
+                line: p.line,
+            })
+        }
+    }
+    out
+}
+
+/// Collect the render-only notes in document order.
+pub fn Document.notes(doc: Document) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for item in doc.items {
+        if item is .Note(n) {
+            out.push(Note {
+                position: n.position,
+                target: n.target.clone(),
+                lines: clone_strs(n.lines),
+                is_block: n.is_block,
+                line: n.line,
+            })
+        }
+    }
+    out
+}
+
+pub fn clone_element(e: Element) -> Element {
+    Element {
+        kind: e.kind,
+        name: e.name.clone(),
+        alias: clone_opt_str(e.alias),
+        stereotypes: clone_strs(e.stereotypes),
+        package_path: clone_strs(e.package_path),
+        qualified_name: e.qualified_name.clone(),
+        id: e.id.clone(),
+        members: clone_members(e.members),
+        line: e.line,
+    }
+}
+
 pub fn clone_members(members: Vec<Member>) -> Vec<Member> {
     let out: Vec<Member> = []
     for m in members {
-        out.push(Member { text: m.text.clone() })
+        out.push(Member {
+            text: m.text.clone(),
+            visibility: m.visibility,
+            kind: m.kind,
+            is_static: m.is_static,
+            is_abstract: m.is_abstract,
+        })
+    }
+    out
+}
+
+pub fn clone_strs(values: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in values {
+        out.push(v.clone())
     }
     out
 }

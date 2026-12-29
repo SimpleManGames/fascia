@@ -43,51 +43,144 @@ fn emit_marks(s: AppState, mut v: ui.View<Msg>) {
         })
 
         let name_font = ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center)
-        v.paint_text(node.name, ui.PaintText {
-            at: ui.Rect.new(x + 8.0, y + 6.0, w - 16.0, 22.0),
-            color: text_color,
-            font: name_font,
-        })
-
         let member_font = ui.Font.aligned(12.0, ui.FACE_MONO, .Left)
-        let mi: u64 = 0u64
-        while mi < node.members.len() {
-            let my = y + to_f32(fascia.core.layout.HEADER_H) + to_f32(mi.to_f64() * fascia.core.layout.MEMBER_H)
-            v.paint_text(node.members[mi], ui.PaintText {
-                at: ui.Rect.new(x + 12.0, my, w - 24.0, to_f32(fascia.core.layout.MEMBER_H)),
-                color: text_color,
-                font: member_font,
-            })
-            mi += 1u64
+        for comp in node.compartments {
+            let ci: u64 = 0u64
+            while ci < comp.lines.len() {
+                if comp.kind == .Name {
+                    let ly = r.y + comp.rect.y + ci.to_f64() * fascia.core.layout.HEADER_H + 6.0
+                    v.paint_text(comp.lines[ci], ui.PaintText {
+                        at: ui.Rect.new(
+                            px(r.x + comp.rect.x),
+                            px(ly),
+                            to_f32(comp.rect.w),
+                            to_f32(fascia.core.layout.HEADER_H - 12.0),
+                        ),
+                        color: text_color,
+                        font: name_font,
+                    })
+                } else {
+                    let ly = r.y + comp.rect.y + ci.to_f64() * fascia.core.layout.MEMBER_H
+                    v.paint_text(comp.lines[ci], ui.PaintText {
+                        at: ui.Rect.new(
+                            px(r.x + comp.rect.x),
+                            px(ly),
+                            to_f32(comp.rect.w),
+                            to_f32(fascia.core.layout.MEMBER_H),
+                        ),
+                        color: text_color,
+                        font: member_font,
+                    })
+                }
+                ci += 1u64
+            }
         }
     }
 
-    // Edge labels and multiplicities as positioned text marks.
+    // Edge labels and multiplicities as positioned text marks from the layout's
+    // measured placement boxes.
     let label_font = ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Left)
     let card_font = ui.Font.aligned(11.0, ui.FACE_REGULAR, .Left)
     for e in l.edges {
         if e.label is .Some(lab) {
-            let mx = (to_f32(e.from.x) + to_f32(e.to.x)) / 2.0 + 8.0
-            let my = (to_f32(e.from.y) + to_f32(e.to.y)) / 2.0 - 8.0
-            v.paint_text(lab, ui.PaintText {
-                at: ui.Rect.new(px(mx.to_f64()), px(my.to_f64()), 220.0, 18.0),
-                color: muted,
-                font: label_font,
-            })
+            if e.label_rect is .Some(r) {
+                v.paint_text(lab, ui.PaintText {
+                    at: ui.Rect.new(px(r.x), px(r.y), to_f32(r.w), to_f32(r.h)),
+                    color: muted,
+                    font: label_font,
+                })
+            }
         }
         if e.from_card is .Some(card) {
-            v.paint_text(card, ui.PaintText {
-                at: ui.Rect.new(px(e.from.x) + 8.0, px(e.from.y) + 4.0, 60.0, 16.0),
-                color: muted,
-                font: card_font,
-            })
+            if e.from_card_rect is .Some(r) {
+                v.paint_text(card, ui.PaintText {
+                    at: ui.Rect.new(px(r.x), px(r.y), to_f32(r.w), to_f32(r.h)),
+                    color: muted,
+                    font: card_font,
+                })
+            }
         }
         if e.to_card is .Some(card) {
-            v.paint_text(card, ui.PaintText {
-                at: ui.Rect.new(px(e.to.x) + 8.0, px(e.to.y) - 20.0, 60.0, 16.0),
-                color: muted,
-                font: card_font,
-            })
+            if e.to_card_rect is .Some(r) {
+                v.paint_text(card, ui.PaintText {
+                    at: ui.Rect.new(px(r.x), px(r.y), to_f32(r.w), to_f32(r.h)),
+                    color: muted,
+                    font: card_font,
+                })
+            }
+        }
+    }
+}
+
+fn arrow_trim(kind: fascia.core.layout.ArrowKind) -> f32 {
+    match kind {
+        .Triangle => 11.0,
+        .Diamond => 14.0,
+        .FilledDiamond => 14.0,
+        .None => 0.0,
+        .Open => 0.0,
+    }
+}
+
+fn paint_arrow_head(
+    mut c: ui.canvas.Ctx,
+    kind: fascia.core.layout.ArrowKind,
+    tip: ui.canvas.Pt,
+    ux: f32,
+    uy: f32,
+    ink: ui.Color,
+    style: ui.canvas.StrokeStyle,
+) {
+    match kind {
+        .None => {},
+        .Open => {
+            let head: f32 = 10.0
+            let half: f32 = 5.0
+            let base_x = tip.x - ux * head
+            let base_y = tip.y - uy * head
+            let p1 = ui.canvas.Pt { x: base_x - uy * half, y: base_y + ux * half }
+            let p2 = ui.canvas.Pt { x: base_x + uy * half, y: base_y - ux * half }
+            c.line(tip, p1, style)
+            c.line(tip, p2, style)
+        }
+        .Triangle => {
+            let head: f32 = 11.0
+            let half: f32 = 5.0
+            let base_x = tip.x - ux * head
+            let base_y = tip.y - uy * head
+            let p1 = ui.canvas.Pt { x: base_x - uy * half, y: base_y + ux * half }
+            let p2 = ui.canvas.Pt { x: base_x + uy * half, y: base_y - ux * half }
+            c.line(tip, p1, style)
+            c.line(p1, p2, style)
+            c.line(p2, tip, style)
+        }
+        .Diamond => {
+            let length: f32 = 14.0
+            let half: f32 = 5.0
+            let mid_x = tip.x - ux * (length / 2.0)
+            let mid_y = tip.y - uy * (length / 2.0)
+            let back_x = tip.x - ux * length
+            let back_y = tip.y - uy * length
+            let left = ui.canvas.Pt { x: mid_x - uy * half, y: mid_y + ux * half }
+            let right = ui.canvas.Pt { x: mid_x + uy * half, y: mid_y - ux * half }
+            let back = ui.canvas.Pt { x: back_x, y: back_y }
+            c.line(tip, left, style)
+            c.line(left, back, style)
+            c.line(back, right, style)
+            c.line(right, tip, style)
+        }
+        .FilledDiamond => {
+            let length: f32 = 14.0
+            let half: f32 = 5.0
+            let mid_x = tip.x - ux * (length / 2.0)
+            let mid_y = tip.y - uy * (length / 2.0)
+            let back_x = tip.x - ux * length
+            let back_y = tip.y - uy * length
+            let left = ui.canvas.Pt { x: mid_x - uy * half, y: mid_y + ux * half }
+            let right = ui.canvas.Pt { x: mid_x + uy * half, y: mid_y - ux * half }
+            let back = ui.canvas.Pt { x: back_x, y: back_y }
+            c.tri_solid(tip, left, back, ink, 0u32)
+            c.tri_solid(tip, back, right, ink, 0u32)
         }
     }
 }
@@ -97,21 +190,77 @@ fn paint_edges(l: fascia.core.layout.Layout, mut c: ui.canvas.Ctx) {
     let line_style = ui.canvas.StrokeStyle { width: 1.6, ink: edge_ink }
     let sep_style = ui.canvas.StrokeStyle { width: 1.0, ink: color_border() }
 
-    // Subtle header divider inside every card.
+    // Subtle compartment dividers inside every card.
     for node in l.nodes {
         let r = node.rect
-        let x0 = to_f32(r.x + 12.0) + to_f32(DIAGRAM_PAD)
-        let x1 = to_f32(r.x + r.w - 12.0) + to_f32(DIAGRAM_PAD)
-        let sy = to_f32(r.y + fascia.core.layout.HEADER_H - 6.0) + to_f32(DIAGRAM_PAD)
-        c.line(ui.canvas.Pt { x: x0, y: sy }, ui.canvas.Pt { x: x1, y: sy }, sep_style)
+        let x0 = px(r.x + 12.0)
+        let x1 = px(r.x + r.w - 12.0)
+        for comp in node.compartments {
+            if comp.rect.h > 0.0 && comp.kind != .Methods {
+                let draw_line = if comp.kind == .Name {
+                    true
+                } else {
+                    node.compartments.len() > 2u64 && node.compartments[2].rect.h > 0.0
+                }
+                if draw_line {
+                    let sy = px(r.y + comp.rect.y + comp.rect.h)
+                    c.line(ui.canvas.Pt { x: x0, y: sy }, ui.canvas.Pt { x: x1, y: sy }, sep_style)
+                }
+            }
+        }
     }
 
-    // Connector lines with a filled triangular arrowhead at the target border.
+    // Routed connector polylines and arrowheads.
     for e in l.edges {
-        let ax = px(e.from.x)
-        let ay = px(e.from.y)
-        let bx = px(e.to.x)
-        let by = px(e.to.y)
+        if e.route.len() < 2u64 {
+            continue
+        }
+        let last = e.route.len() - 1u64
+        let trim = arrow_trim(e.arrow_kind)
+        let si: u64 = 0u64
+        while si < last {
+            let p0 = e.route[si]
+            let p1 = e.route[si + 1u64]
+            let ax = px(p0.x)
+            let ay = px(p0.y)
+            let bx = px(p1.x)
+            let by = px(p1.y)
+            if si + 1u64 == last && trim > 0.0 {
+                let dx = bx - ax
+                let dy = by - ay
+                let len2 = dx * dx + dy * dy
+                if len2 > trim * trim {
+                    let len = std.f32.sqrt(len2)
+                    let ex = bx - dx / len * trim
+                    let ey = by - dy / len * trim
+                    c.line(
+                        ui.canvas.Pt { x: ax, y: ay },
+                        ui.canvas.Pt { x: ex, y: ey },
+                        line_style,
+                    )
+                } else {
+                    c.line(
+                        ui.canvas.Pt { x: ax, y: ay },
+                        ui.canvas.Pt { x: bx, y: by },
+                        line_style,
+                    )
+                }
+            } else {
+                c.line(
+                    ui.canvas.Pt { x: ax, y: ay },
+                    ui.canvas.Pt { x: bx, y: by },
+                    line_style,
+                )
+            }
+            si += 1u64
+        }
+
+        let tail = e.route[last - 1u64]
+        let head = e.route[last]
+        let ax = px(tail.x)
+        let ay = px(tail.y)
+        let bx = px(head.x)
+        let by = px(head.y)
         let dx = bx - ax
         let dy = by - ay
         let len2 = dx * dx + dy * dy
@@ -121,21 +270,14 @@ fn paint_edges(l: fascia.core.layout.Layout, mut c: ui.canvas.Ctx) {
         let len = std.f32.sqrt(len2)
         let ux = dx / len
         let uy = dy / len
-        c.line(ui.canvas.Pt { x: ax, y: ay }, ui.canvas.Pt { x: bx, y: by }, line_style)
-        let head: f32 = 9.0
-        let half: f32 = 4.2
-        let base_x = bx - ux * head
-        let base_y = by - uy * head
-        let px1 = base_x - uy * half
-        let py1 = base_y + ux * half
-        let px2 = base_x + uy * half
-        let py2 = base_y - ux * half
-        c.tri_solid(
+        paint_arrow_head(
+            mut c,
+            e.arrow_kind,
             ui.canvas.Pt { x: bx, y: by },
-            ui.canvas.Pt { x: px1, y: py1 },
-            ui.canvas.Pt { x: px2, y: py2 },
+            ux,
+            uy,
             edge_ink,
-            0u32,
+            line_style,
         )
     }
 }

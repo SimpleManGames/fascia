@@ -39,6 +39,8 @@ opaque text and report a diagnostic.
 - `docs/architecture/sync-and-merge.md` — live merge semantics
 - `docs/architecture/layout-and-rendering.md` — layout, geometry, theme
 - `docs/architecture/overview.md` — modules and data flow
+- [glossary.md](glossary.md) — project-specific terms (IR, documented subset,
+  canonical form, opaque-line policy, sidecars)
 
 ## Stop and ask
 

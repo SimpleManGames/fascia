@@ -1,0 +1,1073 @@
+namespace fascia.core.edit
+
+priv fn zero_diag_span() -> fascia.core.ir.Span {
+    fascia.core.ir.Span { start_line: 0u32, start_col: 0u32, end_line: 0u32, end_col: 0u32 }
+}
+
+priv fn line_diag_span(line: u32) -> fascia.core.ir.Span {
+    fascia.core.ir.Span { start_line: line, start_col: 1u32, end_line: line, end_col: 1u32 }
+}
+
+priv fn parse_clean(text: str) -> fascia.core.ir.Document {
+    let doc = fascia.core.plantuml.parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    doc
+}
+
+priv fn expect_ok(
+    res: Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>>,
+) -> fascia.core.ir.Document {
+    match res {
+        .Ok(doc) => doc.clone(),
+        .Err(_) => {
+            assert false
+            fascia.core.ir.Document { items: [], diagnostics: [] }
+        },
+    }
+}
+
+priv fn assert_edit_error(
+    res: Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>>,
+    line: u32,
+    span: fascia.core.ir.Span,
+    message: str,
+) {
+    match res {
+        .Ok(_) => assert false,
+        .Err(diags) => {
+            assert diags.len() == 1u64
+            let d = diags[0]
+            assert d.severity == .Error
+            assert d.line == line
+            assert d.span == span
+            assert d.message == message
+        },
+    }
+}
+
+priv fn opt_str_is(value: Option<str>, want: str) -> bool {
+    match value {
+        .Some(actual) => actual == want,
+        .None => false,
+    }
+}
+
+priv fn opt_str_is_none(value: Option<str>) -> bool {
+    match value {
+        .Some(_) => false,
+        .None => true,
+    }
+}
+
+// These helpers build `EditOp` values and call the public `apply_edit` seam
+// directly; the convenience wrappers in `edit.blood` are one-line delegations
+// to the same seam.
+priv fn run_rename(
+    doc: fascia.core.ir.Document,
+    target: str,
+    new_name: str,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    apply_edit(doc, EditOp.Rename { target: target.clone(), new_name: new_name.clone() })
+}
+
+priv fn run_add(
+    doc: fascia.core.ir.Document,
+    kind: fascia.core.ir.ElementKind,
+    name: str,
+    alias: Option<str>,
+    stereotypes: Vec<str>,
+    members: Vec<fascia.core.ir.Member>,
+    package: Option<str>,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    apply_edit(doc, EditOp.AddElement {
+        kind,
+        name: name.clone(),
+        alias: fascia.core.ir.clone_opt_str(alias),
+        stereotypes: fascia.core.ir.clone_strs(stereotypes),
+        members: fascia.core.ir.clone_members(members),
+        package: fascia.core.ir.clone_opt_str(package),
+    })
+}
+
+priv fn run_remove(
+    doc: fascia.core.ir.Document,
+    target: str,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    apply_edit(doc, EditOp.RemoveElement { target: target.clone() })
+}
+
+priv fn run_connect(
+    doc: fascia.core.ir.Document,
+    left: str,
+    right: str,
+    kind: fascia.core.ir.RelationKind,
+    left_card: Option<str>,
+    right_card: Option<str>,
+    label: Option<str>,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    apply_edit(doc, EditOp.Connect {
+        left: left.clone(),
+        right: right.clone(),
+        kind,
+        left_card: fascia.core.ir.clone_opt_str(left_card),
+        right_card: fascia.core.ir.clone_opt_str(right_card),
+        label: fascia.core.ir.clone_opt_str(label),
+    })
+}
+
+priv fn run_retype(
+    doc: fascia.core.ir.Document,
+    target: str,
+    new_kind: fascia.core.ir.ElementKind,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    apply_edit(doc, EditOp.Retype { target: target.clone(), new_kind })
+}
+
+test "rename rewrites element relations and notes in canonical output" {
+    let text = "@startuml\n' keep me\nclass SessionStore as session_store {\n  +find(id: str): Session\n}\nclass TokenSigner as token_signer {\n}\nSessionStore --> TokenSigner : verifies\nSessionStore \"1\" o-- \"0..*\" TokenSigner : owns\nsession_store ..> TokenSigner : uses alias\nnote right of SessionStore : holds sessions\nnote left of session_store : alias anchor\n@enduml\n"
+    let doc = parse_clean(text)
+    let next = expect_ok(run_rename(doc, "SessionStore", "Store"))
+
+    let els = fascia.core.ir.Document.elements(next)
+    assert els.len() == 2u64
+    let renamed = els[0]
+    assert renamed.kind == .Class
+    assert renamed.name == "Store"
+    assert opt_str_is(renamed.alias, "session_store")
+    assert renamed.id == "session_store"
+    assert renamed.qualified_name == "Store"
+    assert renamed.package_path.len() == 0u64
+    assert renamed.stereotypes.len() == 0u64
+    assert renamed.line == 3u32
+    assert renamed.members.len() == 1u64
+    assert renamed.members[0].text == "+find(id: str): Session"
+    let other = els[1]
+    assert other.name == "TokenSigner"
+    assert other.id == "token_signer"
+    assert other.line == 6u32
+
+    let rels = fascia.core.ir.Document.relations(next)
+    assert rels.len() == 3u64
+    assert rels[0].left == "Store"
+    assert rels[0].right == "TokenSigner"
+    assert rels[0].kind == .Association
+    assert opt_str_is(rels[0].label, "verifies")
+    assert rels[0].line == 8u32
+    assert rels[1].left == "Store"
+    assert rels[1].right == "TokenSigner"
+    assert rels[1].kind == .Aggregation
+    assert opt_str_is(rels[1].left_card, "1")
+    assert opt_str_is(rels[1].right_card, "0..*")
+    assert opt_str_is(rels[1].label, "owns")
+    assert rels[1].line == 9u32
+    assert rels[2].left == "session_store"
+    assert rels[2].right == "TokenSigner"
+    assert opt_str_is(rels[2].label, "uses alias")
+    assert rels[2].line == 10u32
+
+    let notes = fascia.core.ir.Document.notes(next)
+    assert notes.len() == 2u64
+    assert notes[0].target == "Store"
+    assert notes[0].lines[0] == "holds sessions"
+    assert notes[0].line == 11u32
+    assert notes[1].target == "session_store"
+    assert notes[1].lines[0] == "alias anchor"
+    assert notes[1].line == 12u32
+
+    // The original document is not mutated.
+    let original_els = fascia.core.ir.Document.elements(doc)
+    assert original_els[0].name == "SessionStore"
+    assert original_els[0].qualified_name == "SessionStore"
+    assert original_els[0].id == "session_store"
+    assert fascia.core.ir.Document.relations(doc)[0].left == "SessionStore"
+    assert fascia.core.ir.Document.notes(doc)[0].target == "SessionStore"
+
+    let want = "@startuml\n' keep me\nclass Store as session_store {\n  +find(id: str): Session\n}\nclass TokenSigner as token_signer {\n}\nStore --> TokenSigner : verifies\nStore \"1\" o-- \"0..*\" TokenSigner : owns\nsession_store ..> TokenSigner : uses alias\nnote right of Store : holds sessions\nnote left of session_store : alias anchor\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}
+
+test "rename resolves target by alias and keeps explicit alias id" {
+    let text = "@startuml\npackage auth {\n  class Session as session {\n    +id: str\n  }\n  note right of session : memo\n}\n@enduml\n"
+    let doc = parse_clean(text)
+    let next = expect_ok(run_rename(doc, "session", "AuthSession"))
+
+    let els = fascia.core.ir.Document.elements(next)
+    assert els.len() == 1u64
+    let e = els[0]
+    assert e.name == "AuthSession"
+    assert opt_str_is(e.alias, "session")
+    assert e.id == "session"
+    assert e.qualified_name == "auth.AuthSession"
+    assert e.package_path.len() == 1u64
+    assert e.package_path[0] == "auth"
+    assert e.line == 3u32
+    assert e.members.len() == 1u64
+    assert fascia.core.ir.Document.notes(next)[0].target == "session"
+
+    let want = "@startuml\npackage auth {\n  class AuthSession as session {\n    +id: str\n  }\n  note right of session : memo\n}\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}
+
+test "rename resolves qualified target in nested packages and recomputes derived id" {
+    let text = "@startuml\npackage auth {\n  class Session as session {\n  }\n  namespace internal {\n    class Token {\n    }\n  }\n  Session --> Token : issues\n  Session ..> auth.internal.Token : uses qualified\n  note right of auth.internal.Token : cached\n}\n@enduml\n"
+    let doc = parse_clean(text)
+    let next = expect_ok(run_rename(doc, "auth.internal.Token", "Key"))
+
+    let els = fascia.core.ir.Document.elements(next)
+    assert els.len() == 2u64
+    let renamed = els[1]
+    assert renamed.kind == .Class
+    assert renamed.name == "Key"
+    assert opt_str_is_none(renamed.alias)
+    assert renamed.qualified_name == "auth.internal.Key"
+    assert renamed.id == "class:auth.internal.Key"
+    assert renamed.package_path.len() == 2u64
+    assert renamed.package_path[0] == "auth"
+    assert renamed.package_path[1] == "internal"
+    assert renamed.line == 6u32
+
+    let rels = fascia.core.ir.Document.relations(next)
+    assert rels.len() == 2u64
+    assert rels[0].left == "Session"
+    assert rels[0].right == "Key"
+    assert rels[1].left == "Session"
+    assert rels[1].right == "auth.internal.Key"
+    assert opt_str_is(rels[1].label, "uses qualified")
+    assert fascia.core.ir.Document.notes(next)[0].target == "auth.internal.Key"
+
+    assert fascia.core.ir.Document.elements(doc)[1].name == "Token"
+    assert fascia.core.ir.Document.relations(doc)[0].right == "Token"
+    assert fascia.core.ir.Document.notes(doc)[0].target == "auth.internal.Token"
+
+    let want = "@startuml\npackage auth {\n  class Session as session {\n  }\n  namespace internal {\n    class Key {\n    }\n  }\n  Session --> Key : issues\n  Session ..> auth.internal.Key : uses qualified\n  note right of auth.internal.Key : cached\n}\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}
+
+test "rename rejects unknown targets and invalid new names" {
+    let doc = parse_clean("@startuml\nclass A as a {\n}\n@enduml\n")
+    assert_edit_error(
+        run_rename(doc, "ghost", "B"),
+        0u32,
+        zero_diag_span(),
+        "unknown element 'ghost'",
+    )
+    assert_edit_error(
+        run_rename(doc, "ghost", "bad name"),
+        0u32,
+        zero_diag_span(),
+        "unknown element 'ghost'",
+    )
+
+    let bad_names = ["", "has space", "has\ttab", "has\nnewline", "has\rcr", "has\"quote", "brace{", "close}", "colon:name", "stereo<<x>>", "stereo>>", "'comment", "@at"]
+    for bad in bad_names {
+        assert_edit_error(
+            run_rename(doc, "A", bad),
+            2u32,
+            line_diag_span(2u32),
+            "invalid element name '$bad'",
+        )
+    }
+}
+
+test "rename rejects collisions but allows renaming to its own name" {
+    let doc = parse_clean("@startuml\nclass A {\n}\nclass B {\n}\n@enduml\n")
+    assert_edit_error(
+        run_rename(doc, "A", "B"),
+        2u32,
+        line_diag_span(2u32),
+        "name 'B' is already in use",
+    )
+    assert_edit_error(
+        run_rename(doc, "B", "A"),
+        4u32,
+        line_diag_span(4u32),
+        "name 'A' is already in use",
+    )
+
+    let pkg_doc = parse_clean("@startuml\nclass A {\n}\npackage B {\n}\n@enduml\n")
+    assert_edit_error(
+        run_rename(pkg_doc, "A", "B"),
+        2u32,
+        line_diag_span(2u32),
+        "name 'B' is already in use",
+    )
+
+    let alias_dup = parse_clean("@startuml\nclass A as shared {\n}\npackage p as shared {\n}\n@enduml\n")
+    assert_edit_error(
+        run_rename(alias_dup, "A", "Other"),
+        2u32,
+        line_diag_span(2u32),
+        "name 'Other' is already in use",
+    )
+
+    let noop = parse_clean("@startuml\nclass Plain {\n}\n@enduml\n")
+    let unchanged = expect_ok(run_rename(noop, "Plain", "Plain"))
+    let uels = fascia.core.ir.Document.elements(unchanged)
+    assert uels.len() == 1u64
+    assert uels[0].name == "Plain"
+    assert uels[0].qualified_name == "Plain"
+    assert uels[0].id == "class:Plain"
+    assert fascia.core.plantuml.emit_document(unchanged) == "@startuml\nclass Plain {\n}\n@enduml\n"
+}
+
+test "rename preserves raw comment opaque and blank lines in order" {
+    let text = "@startuml\n' keep this\nskinparam shadowing false\n\nclass A as a {\n}\n@enduml\n"
+    let doc = fascia.core.plantuml.parse_document(text)
+    assert doc.diagnostics.len() == 1u64
+    assert doc.diagnostics[0].severity == .Warning
+    assert doc.diagnostics[0].line == 3u32
+
+    let next = expect_ok(run_rename(doc, "A", "B"))
+    let want = "@startuml\n' keep this\nskinparam shadowing false\n\nclass B as a {\n}\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 1u64
+    assert reparsed.diagnostics[0].severity == .Warning
+    assert reparsed.diagnostics[0].line == 3u32
+    assert reparsed.diagnostics[0].message == "unsupported line preserved"
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}
+
+test "remove element cascades relations and notes and preserves other items" {
+    let text = "@startuml\n' top comment\npackage auth {\n  class Session as session {\n    +id: str\n  }\n  class Token as token {\n  }\n  Session --> Token : owns\n  session ..> token : alias\n  auth.Session --> auth.Token : qualified\n  note right of Session : inline note\n  note left of session\n    block note\n  end note\n}\nSession --> Token : outside\n@enduml\n"
+    let doc = parse_clean(text)
+    let next = expect_ok(run_remove(doc, "session"))
+
+    assert fascia.core.ir.Document.element_count(next) == 1u64
+    assert fascia.core.ir.Document.relation_count(next) == 0u64
+    assert fascia.core.ir.Document.notes(next).len() == 0u64
+    let pkgs = fascia.core.ir.Document.packages(next)
+    assert pkgs.len() == 1u64
+    assert pkgs[0].name == "auth"
+    assert pkgs[0].line == 3u32
+    let els = fascia.core.ir.Document.elements(next)
+    assert els.len() == 1u64
+    assert els[0].name == "Token"
+    assert els[0].line == 7u32
+
+    assert next.items.len() == 4u64
+    if next.items[0] is .Raw(raw) {
+        assert raw.kind == .Comment
+        assert raw.text == "' top comment"
+        assert raw.line == 2u32
+    } else {
+        assert false
+    }
+    if next.items[1] is .PackageStart(p) {
+        assert p.name == "auth"
+        assert p.line == 3u32
+    } else {
+        assert false
+    }
+    if next.items[2] is .Element(e) {
+        assert e.name == "Token"
+        assert e.line == 7u32
+    } else {
+        assert false
+    }
+    if next.items[3] is .PackageEnd(line) {
+        assert line == 16u32
+    } else {
+        assert false
+    }
+
+    assert fascia.core.ir.Document.element_count(doc) == 2u64
+    assert fascia.core.ir.Document.relation_count(doc) == 4u64
+    assert fascia.core.ir.Document.notes(doc).len() == 2u64
+
+    let want = "@startuml\n' top comment\npackage auth {\n  class Token as token {\n  }\n}\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}
+
+test "remove resolves qualified targets and keeps empty packages" {
+    let text = "@startuml\npackage auth {\n  class Only as only {\n  }\n}\n@enduml\n"
+    let doc = parse_clean(text)
+    assert_edit_error(
+        run_remove(doc, "ghost"),
+        0u32,
+        zero_diag_span(),
+        "unknown element 'ghost'",
+    )
+    let next = expect_ok(run_remove(doc, "auth.Only"))
+    assert fascia.core.ir.Document.element_count(next) == 0u64
+    let pkgs = fascia.core.ir.Document.packages(next)
+    assert pkgs.len() == 1u64
+    assert pkgs[0].name == "auth"
+    assert next.items.len() == 2u64
+    if next.items[0] is .PackageStart(p) {
+        assert p.name == "auth"
+    } else {
+        assert false
+    }
+    if next.items[1] is .PackageEnd(_) {
+        assert true
+    } else {
+        assert false
+    }
+    let want = "@startuml\npackage auth {\n}\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}
+
+test "add element appends canonical block at top level" {
+    let doc = parse_clean("@startuml\nclass Session as session {\n  +id: str\n}\n@enduml\n")
+    let member = fascia.core.ir.Member {
+        text: "+verify(t: str): bool",
+        visibility: .Some(.Public),
+        kind: .Method,
+        is_static: false,
+        is_abstract: false,
+    }
+    let members: Vec<fascia.core.ir.Member> = []
+    members.push(member)
+    let stereotypes: Vec<str> = []
+    stereotypes.push("service")
+    stereotypes.push("api")
+
+    let next = expect_ok(run_add(doc, .Interface, "TokenSigner", .Some("token_signer"), stereotypes, members, .None))
+
+    let els = fascia.core.ir.Document.elements(next)
+    assert els.len() == 2u64
+    let existing = els[0]
+    assert existing.name == "Session"
+    assert existing.id == "session"
+    assert existing.line == 2u32
+    assert existing.members.len() == 1u64
+    let added = els[1]
+    assert added.kind == .Interface
+    assert added.name == "TokenSigner"
+    assert opt_str_is(added.alias, "token_signer")
+    assert added.id == "token_signer"
+    assert added.qualified_name == "TokenSigner"
+    assert added.package_path.len() == 0u64
+    assert added.line == 0u32
+    assert added.stereotypes.len() == 2u64
+    assert added.stereotypes[0] == "service"
+    assert added.stereotypes[1] == "api"
+    assert added.members.len() == 1u64
+    assert added.members[0].text == "+verify(t: str): bool"
+    assert next.items.len() == 2u64
+    if next.items[1] is .Element(item_el) {
+        assert item_el.name == "TokenSigner"
+        assert item_el.line == 0u32
+    } else {
+        assert false
+    }
+    assert fascia.core.ir.Document.element_count(doc) == 1u64
+
+    let want = "@startuml\nclass Session as session {\n  +id: str\n}\ninterface TokenSigner <<service>> <<api>> as token_signer {\n  +verify(t: str): bool\n}\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    let rels = fascia.core.ir.Document.elements(reparsed)
+    assert rels.len() == 2u64
+    let reparsed_added = rels[1]
+    assert reparsed_added.kind == .Interface
+    assert reparsed_added.name == "TokenSigner"
+    assert opt_str_is(reparsed_added.alias, "token_signer")
+    assert reparsed_added.id == "token_signer"
+    assert reparsed_added.qualified_name == "TokenSigner"
+    assert reparsed_added.package_path.len() == 0u64
+    assert reparsed_added.stereotypes.len() == 2u64
+    assert reparsed_added.stereotypes[0] == "service"
+    assert reparsed_added.stereotypes[1] == "api"
+    assert reparsed_added.members.len() == 1u64
+    assert reparsed_added.members[0].text == "+verify(t: str): bool"
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}
+
+test "add element inserts into selected package at correct nesting depth" {
+    let text = "@startuml\npackage auth {\n  namespace internal {\n    class Token {\n    }\n  }\n  class Session as session {\n  }\n}\n@enduml\n"
+    let doc = parse_clean(text)
+    let empty_stereotypes: Vec<str> = []
+    let empty_members: Vec<fascia.core.ir.Member> = []
+    let next = expect_ok(run_add(doc, .Class, "Key", .None, empty_stereotypes, empty_members, .Some("auth.internal")))
+
+    assert next.items.len() == 7u64
+    if next.items[3] is .Element(e) {
+        assert e.name == "Key"
+        assert e.line == 0u32
+    } else {
+        assert false
+    }
+    if next.items[4] is .PackageEnd(line) {
+        assert line == 6u32
+    } else {
+        assert false
+    }
+
+    let els = fascia.core.ir.Document.elements(next)
+    assert els.len() == 3u64
+    assert els[0].name == "Token"
+    let added = els[1]
+    assert added.kind == .Class
+    assert added.name == "Key"
+    assert opt_str_is_none(added.alias)
+    assert added.qualified_name == "auth.internal.Key"
+    assert added.id == "class:auth.internal.Key"
+    assert added.package_path.len() == 2u64
+    assert added.package_path[0] == "auth"
+    assert added.package_path[1] == "internal"
+    assert added.line == 0u32
+    assert added.stereotypes.len() == 0u64
+    assert added.members.len() == 0u64
+    assert els[2].name == "Session"
+    assert doc.items.len() == 6u64
+
+    let want = "@startuml\npackage auth {\n  namespace internal {\n    class Token {\n    }\n    class Key {\n    }\n  }\n  class Session as session {\n  }\n}\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    let rels = fascia.core.ir.Document.elements(reparsed)
+    assert rels.len() == 3u64
+    let reparsed_added = rels[1]
+    assert reparsed_added.kind == .Class
+    assert reparsed_added.name == "Key"
+    assert reparsed_added.id == "class:auth.internal.Key"
+    assert reparsed_added.qualified_name == "auth.internal.Key"
+    assert reparsed_added.package_path.len() == 2u64
+    assert reparsed_added.package_path[0] == "auth"
+    assert reparsed_added.package_path[1] == "internal"
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}
+
+test "add element resolves package by alias and by name" {
+    let text = "@startuml\npackage auth <<layer>> as auth_pkg {\n  class Session as session {\n  }\n}\n@enduml\n"
+    let doc = parse_clean(text)
+    let empty_stereotypes: Vec<str> = []
+    let empty_members: Vec<fascia.core.ir.Member> = []
+    let token_stereotypes: Vec<str> = []
+    token_stereotypes.push("entity")
+    let first = expect_ok(run_add(doc, .Class, "Token", .Some("token"), token_stereotypes, empty_members, .Some("auth_pkg")))
+    let next = expect_ok(run_add(first, .Class, "Second", .None, empty_stereotypes, empty_members, .Some("auth")))
+
+    let els = fascia.core.ir.Document.elements(next)
+    assert els.len() == 3u64
+    assert els[0].name == "Session"
+    let token = els[1]
+    assert token.name == "Token"
+    assert opt_str_is(token.alias, "token")
+    assert token.id == "token"
+    assert token.qualified_name == "auth.Token"
+    assert token.package_path.len() == 1u64
+    assert token.package_path[0] == "auth"
+    assert token.stereotypes.len() == 1u64
+    assert token.stereotypes[0] == "entity"
+    let second = els[2]
+    assert second.name == "Second"
+    assert opt_str_is_none(second.alias)
+    assert second.id == "class:auth.Second"
+    assert second.qualified_name == "auth.Second"
+    assert second.package_path.len() == 1u64
+    assert second.package_path[0] == "auth"
+    assert next.items.len() == 5u64
+    if next.items[3] is .Element(e) {
+        assert e.name == "Second"
+    } else {
+        assert false
+    }
+    if next.items[4] is .PackageEnd(_) {
+        assert true
+    } else {
+        assert false
+    }
+
+    let want = "@startuml\npackage auth <<layer>> as auth_pkg {\n  class Session as session {\n  }\n  class Token <<entity>> as token {\n  }\n  class Second {\n  }\n}\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}
+
+test "add element preserves supplied member metadata" {
+    let doc = parse_clean("@startuml\nclass Existing {\n}\n@enduml\n")
+    let member = fascia.core.ir.Member {
+        text: "specialValue",
+        visibility: .Some(.Private),
+        kind: .Method,
+        is_static: true,
+        is_abstract: true,
+    }
+    let members: Vec<fascia.core.ir.Member> = []
+    members.push(member)
+    let empty_stereotypes: Vec<str> = []
+    let next = expect_ok(run_add(doc, .Class, "Meta", .None, empty_stereotypes, members, .None))
+
+    let els = fascia.core.ir.Document.elements(next)
+    assert els.len() == 2u64
+    let added = els[1]
+    assert added.name == "Meta"
+    assert added.members.len() == 1u64
+    let m = added.members[0]
+    assert m.text == "specialValue"
+    match m.visibility {
+        .Some(v) => assert v == .Private,
+        .None => assert false,
+    }
+    assert m.kind == .Method
+    assert m.is_static
+    assert m.is_abstract
+
+    let want = "@startuml\nclass Existing {\n}\nclass Meta {\n  specialValue\n}\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+}
+
+test "add element rejects invalid name alias stereotype and member values" {
+    let doc = parse_clean("@startuml\nclass Existing as existing {\n}\n@enduml\n")
+    let empty_stereotypes: Vec<str> = []
+    let empty_members: Vec<fascia.core.ir.Member> = []
+
+    let bad_names = ["", "has space", "has\ttab", "has\nnewline", "has\rcr", "has\"quote", "brace{", "close}", "colon:name", "stereo<<x>>", "stereo>>", "'comment", "@at"]
+    for bad in bad_names {
+        assert_edit_error(
+            run_add(doc, .Class, bad, .None, empty_stereotypes, empty_members, .None),
+            0u32,
+            zero_diag_span(),
+            "invalid element name '$bad'",
+        )
+    }
+
+    let bad_aliases = ["", "has space", "has\ttab", "has\"quote", "brace{", "colon:alias", "'c", "@a", "stereo<<x>>"]
+    for bad in bad_aliases {
+        assert_edit_error(
+            run_add(doc, .Class, "Valid", .Some(bad.clone()), empty_stereotypes, empty_members, .None),
+            0u32,
+            zero_diag_span(),
+            "invalid alias '$bad'",
+        )
+    }
+
+    let bad_stereotypes = ["", "has space", "has\ttab", "open<", "close>", "<>", "a<b"]
+    for bad in bad_stereotypes {
+        let sts: Vec<str> = []
+        sts.push(bad.clone())
+        assert_edit_error(
+            run_add(doc, .Class, "Valid", .None, sts, empty_members, .None),
+            0u32,
+            zero_diag_span(),
+            "invalid stereotype '$bad'",
+        )
+    }
+
+    let bad_member_texts = ["", " leading", "trailing ", "line\nbreak", "line\rbreak", "}"]
+    for bad in bad_member_texts {
+        let ms: Vec<fascia.core.ir.Member> = []
+        ms.push(fascia.core.ir.Member {
+            text: bad.clone(),
+            visibility: .None,
+            kind: .Field,
+            is_static: false,
+            is_abstract: false,
+        })
+        assert_edit_error(
+            run_add(doc, .Class, "Valid", .None, empty_stereotypes, ms, .None),
+            0u32,
+            zero_diag_span(),
+            "invalid member '$bad'",
+        )
+    }
+
+    let bad_sts: Vec<str> = []
+    bad_sts.push("bad stereo")
+    let bad_ms: Vec<fascia.core.ir.Member> = []
+    bad_ms.push(fascia.core.ir.Member {
+        text: "bad\nmember",
+        visibility: .None,
+        kind: .Field,
+        is_static: false,
+        is_abstract: false,
+    })
+    assert_edit_error(
+        run_add(doc, .Class, "bad name", .Some("bad alias"), bad_sts, bad_ms, .Some("ghost")),
+        0u32,
+        zero_diag_span(),
+        "invalid element name 'bad name'",
+    )
+    assert_edit_error(
+        run_add(doc, .Class, "Valid", .Some("bad alias"), bad_sts, bad_ms, .Some("ghost")),
+        0u32,
+        zero_diag_span(),
+        "invalid alias 'bad alias'",
+    )
+    assert_edit_error(
+        run_add(doc, .Class, "Valid", .None, bad_sts, bad_ms, .Some("ghost")),
+        0u32,
+        zero_diag_span(),
+        "invalid stereotype 'bad stereo'",
+    )
+    assert_edit_error(
+        run_add(doc, .Class, "Valid", .None, empty_stereotypes, bad_ms, .Some("ghost")),
+        0u32,
+        zero_diag_span(),
+        "invalid member 'bad\nmember'",
+    )
+}
+
+test "add element rejects collisions and unknown packages" {
+    let doc = parse_clean("@startuml\npackage auth as auth_pkg {\n  class Session as session {\n  }\n}\n@enduml\n")
+    let empty_stereotypes: Vec<str> = []
+    let empty_members: Vec<fascia.core.ir.Member> = []
+
+    assert_edit_error(
+        run_add(doc, .Class, "Session", .None, empty_stereotypes, empty_members, .Some("auth")),
+        0u32,
+        zero_diag_span(),
+        "name 'Session' is already in use",
+    )
+    assert_edit_error(
+        run_add(doc, .Class, "Other", .Some("session"), empty_stereotypes, empty_members, .None),
+        0u32,
+        zero_diag_span(),
+        "name 'Other' is already in use",
+    )
+    assert_edit_error(
+        run_add(doc, .Class, "auth", .None, empty_stereotypes, empty_members, .None),
+        0u32,
+        zero_diag_span(),
+        "name 'auth' is already in use",
+    )
+    assert_edit_error(
+        run_add(doc, .Class, "Other2", .Some("auth_pkg"), empty_stereotypes, empty_members, .None),
+        0u32,
+        zero_diag_span(),
+        "name 'Other2' is already in use",
+    )
+    assert_edit_error(
+        run_add(doc, .Class, "Fresh", .None, empty_stereotypes, empty_members, .Some("ghost")),
+        0u32,
+        zero_diag_span(),
+        "unknown package 'ghost'",
+    )
+}
+
+test "connect appends canonical relation for every relation kind" {
+    let base = "@startuml\nclass Session as session {\n}\nclass TokenSigner <<service>> as signer {\n}\n' trailing comment\n@enduml\n"
+    let kinds = [
+        fascia.core.ir.RelationKind.Association,
+        fascia.core.ir.RelationKind.Dependency,
+        fascia.core.ir.RelationKind.Aggregation,
+        fascia.core.ir.RelationKind.Composition,
+        fascia.core.ir.RelationKind.Extension,
+        fascia.core.ir.RelationKind.Realization,
+    ]
+    let arrows = ["-->", "..>", "o--", "*--", "<|--", "<|.."]
+    assert kinds.len() == 6u64
+    assert arrows.len() == 6u64
+    let i: u64 = 0u64
+    while i < kinds.len() {
+        let doc = parse_clean(base)
+        let next = expect_ok(run_connect(doc, "Session", "signer", kinds[i], .None, .None, .None))
+        assert fascia.core.ir.Document.relation_count(next) == 1u64
+        let rels = fascia.core.ir.Document.relations(next)
+        assert rels.len() == 1u64
+        let r = rels[0]
+        assert r.left == "Session"
+        assert r.right == "signer"
+        assert r.kind == kinds[i]
+        assert r.arrow == arrows[i]
+        assert opt_str_is_none(r.left_card)
+        assert opt_str_is_none(r.right_card)
+        assert opt_str_is_none(r.label)
+        assert r.line == 0u32
+        assert next.items.len() == 4u64
+        if next.items[3] is .Relation(last) {
+            assert last.line == 0u32
+            assert last.arrow == arrows[i]
+        } else {
+            assert false
+        }
+        let els = fascia.core.ir.Document.elements(next)
+        assert els[0].line == 2u32
+        assert els[1].line == 4u32
+        assert fascia.core.ir.Document.relation_count(doc) == 0u64
+
+        let emitted = fascia.core.plantuml.emit_document(next)
+        let want = "@startuml\nclass Session as session {\n}\nclass TokenSigner <<service>> as signer {\n}\n' trailing comment\nSession ${arrows[i]} signer\n@enduml\n"
+        assert emitted == want
+        let reparsed = fascia.core.plantuml.parse_document(emitted)
+        assert reparsed.diagnostics.len() == 0u64
+        let reparsed_rels = fascia.core.ir.Document.relations(reparsed)
+        assert reparsed_rels.len() == 1u64
+        assert reparsed_rels[0].kind == kinds[i]
+        assert reparsed_rels[0].arrow == arrows[i]
+        assert reparsed_rels[0].left == "Session"
+        assert reparsed_rels[0].right == "signer"
+        assert fascia.core.plantuml.emit_document(reparsed) == emitted
+        i += 1u64
+    }
+}
+
+test "connect formats cardinalities and labels canonically" {
+    let text = "@startuml\npackage auth {\n  class Session as session {\n  }\n  class Token {\n  }\n}\n@enduml\n"
+    let doc = parse_clean(text)
+    let next = expect_ok(run_connect(doc, "session", "auth.Token", .Aggregation, .Some("1"), .Some("0..*"), .Some("stores tokens")))
+    let rels = fascia.core.ir.Document.relations(next)
+    assert rels.len() == 1u64
+    let r = rels[0]
+    assert r.left == "session"
+    assert r.right == "auth.Token"
+    assert r.kind == .Aggregation
+    assert r.arrow == "o--"
+    assert opt_str_is(r.left_card, "1")
+    assert opt_str_is(r.right_card, "0..*")
+    assert opt_str_is(r.label, "stores tokens")
+    assert r.line == 0u32
+
+    let want = "@startuml\npackage auth {\n  class Session as session {\n  }\n  class Token {\n  }\n}\nsession \"1\" o-- \"0..*\" auth.Token : stores tokens\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+
+    let second = expect_ok(run_connect(next, "auth.Session", "auth.Token", .Dependency, .None, .Some("*"), .None))
+    let second_rels = fascia.core.ir.Document.relations(second)
+    assert second_rels.len() == 2u64
+    let r2 = second_rels[1]
+    assert r2.left == "auth.Session"
+    assert r2.right == "auth.Token"
+    assert r2.kind == .Dependency
+    assert r2.arrow == "..>"
+    assert opt_str_is_none(r2.left_card)
+    assert opt_str_is(r2.right_card, "*")
+    assert opt_str_is_none(r2.label)
+    assert r2.line == 0u32
+    let emitted2 = fascia.core.plantuml.emit_document(second)
+    assert emitted2.contains("auth.Session ..> \"*\" auth.Token\n")
+    let reparsed2 = fascia.core.plantuml.parse_document(emitted2)
+    assert reparsed2.diagnostics.len() == 0u64
+    assert fascia.core.plantuml.emit_document(reparsed2) == emitted2
+}
+
+test "connect rejects invalid endpoints elements cardinalities and labels in order" {
+    let doc = parse_clean("@startuml\nclass Session as session {\n}\n@enduml\n")
+
+    let bad_endpoints = ["", "has space", "has\ttab", "has\nnewline", "has\rcr", "quote\"x", "brace{", "close}", "colon:x", "'comment", "@at"]
+    for bad in bad_endpoints {
+        assert_edit_error(
+            run_connect(doc, bad, "session", .Association, .None, .None, .None),
+            0u32,
+            zero_diag_span(),
+            "invalid endpoint '$bad'",
+        )
+    }
+    for bad in ["has space", "quote\"right", "brace{", "colon:right", "@at", ""] {
+        assert_edit_error(
+            run_connect(doc, "session", bad, .Association, .None, .None, .None),
+            0u32,
+            zero_diag_span(),
+            "invalid endpoint '$bad'",
+        )
+    }
+
+    // Validation order: left token, left resolution, right token, right resolution.
+    assert_edit_error(
+        run_connect(doc, "ghost", "bad right", .Association, .None, .None, .None),
+        0u32,
+        zero_diag_span(),
+        "unknown element 'ghost'",
+    )
+    assert_edit_error(
+        run_connect(doc, "session", "bad:right", .Association, .None, .None, .None),
+        0u32,
+        zero_diag_span(),
+        "invalid endpoint 'bad:right'",
+    )
+    assert_edit_error(
+        run_connect(doc, "session", "ghost", .Association, .None, .None, .None),
+        0u32,
+        zero_diag_span(),
+        "unknown element 'ghost'",
+    )
+
+    let bad_cards = ["", " ", "has space", "has\ttab", "quote\"card"]
+    for bad in bad_cards {
+        assert_edit_error(
+            run_connect(doc, "session", "session", .Association, .Some(bad.clone()), .None, .None),
+            0u32,
+            zero_diag_span(),
+            "invalid cardinality '$bad'",
+        )
+        assert_edit_error(
+            run_connect(doc, "session", "session", .Association, .None, .Some(bad.clone()), .None),
+            0u32,
+            zero_diag_span(),
+            "invalid cardinality '$bad'",
+        )
+    }
+    assert_edit_error(
+        run_connect(doc, "session", "session", .Association, .Some("two words"), .Some("bad\"card"), .Some(" bad ")),
+        0u32,
+        zero_diag_span(),
+        "invalid cardinality 'two words'",
+    )
+    assert_edit_error(
+        run_connect(doc, "session", "session", .Association, .Some("1"), .Some("bad card"), .Some(" bad ")),
+        0u32,
+        zero_diag_span(),
+        "invalid cardinality 'bad card'",
+    )
+
+    let bad_labels = ["", " ", " padded ", "trailing ", " leading", "brace{", "close}", "line\nbreak", "line\rbreak"]
+    for bad in bad_labels {
+        assert_edit_error(
+            run_connect(doc, "session", "session", .Association, .None, .None, .Some(bad.clone())),
+            0u32,
+            zero_diag_span(),
+            "invalid label '$bad'",
+        )
+    }
+}
+
+test "retype updates kind and derived id with canonical keyword for every kind" {
+    let base = "@startuml\nclass Plain {\n}\n@enduml\n"
+    let kinds = [
+        fascia.core.ir.ElementKind.Class,
+        fascia.core.ir.ElementKind.Interface,
+        fascia.core.ir.ElementKind.Enum,
+        fascia.core.ir.ElementKind.AbstractClass,
+    ]
+    let keywords = ["class", "interface", "enum", "abstract class"]
+    let ids = ["class:Plain", "interface:Plain", "enum:Plain", "abstract-class:Plain"]
+    assert kinds.len() == 4u64
+    assert keywords.len() == 4u64
+    assert ids.len() == 4u64
+    let i: u64 = 0u64
+    while i < kinds.len() {
+        let doc = parse_clean(base)
+        let next = expect_ok(run_retype(doc, "Plain", kinds[i]))
+        let els = fascia.core.ir.Document.elements(next)
+        assert els.len() == 1u64
+        let e = els[0]
+        assert e.kind == kinds[i]
+        assert e.name == "Plain"
+        assert opt_str_is_none(e.alias)
+        assert e.qualified_name == "Plain"
+        assert e.id == ids[i]
+        assert e.package_path.len() == 0u64
+        assert e.stereotypes.len() == 0u64
+        assert e.members.len() == 0u64
+        assert e.line == 2u32
+        assert fascia.core.ir.Document.elements(doc)[0].kind == .Class
+
+        let emitted = fascia.core.plantuml.emit_document(next)
+        let want = "@startuml\n${keywords[i]} Plain {\n}\n@enduml\n"
+        assert emitted == want
+        let reparsed = fascia.core.plantuml.parse_document(emitted)
+        assert reparsed.diagnostics.len() == 0u64
+        let reparsed_els = fascia.core.ir.Document.elements(reparsed)
+        assert reparsed_els[0].kind == kinds[i]
+        assert reparsed_els[0].id == ids[i]
+        assert fascia.core.plantuml.emit_document(reparsed) == emitted
+        i += 1u64
+    }
+}
+
+test "retype preserves name alias stereotypes members package path relations and notes" {
+    let text = "@startuml\npackage auth {\n  class Session <<entity>> <<aggregate>> as session {\n    +id: SessionId\n  }\n  class Token as token {\n  }\n  Session --> Token : issues\n  note right of session : memo\n}\n@enduml\n"
+    let doc = parse_clean(text)
+    let next = expect_ok(run_retype(doc, "session", .Interface))
+
+    let els = fascia.core.ir.Document.elements(next)
+    assert els.len() == 2u64
+    let e = els[0]
+    assert e.kind == .Interface
+    assert e.name == "Session"
+    assert opt_str_is(e.alias, "session")
+    assert e.id == "session"
+    assert e.qualified_name == "auth.Session"
+    assert e.package_path.len() == 1u64
+    assert e.package_path[0] == "auth"
+    assert e.stereotypes.len() == 2u64
+    assert e.stereotypes[0] == "entity"
+    assert e.stereotypes[1] == "aggregate"
+    assert e.members.len() == 1u64
+    assert e.members[0].text == "+id: SessionId"
+    assert e.line == 3u32
+    assert els[1].kind == .Class
+    assert els[1].name == "Token"
+    assert els[1].line == 6u32
+
+    let rels = fascia.core.ir.Document.relations(next)
+    assert rels.len() == 1u64
+    assert rels[0].left == "Session"
+    assert rels[0].right == "Token"
+    assert rels[0].arrow == "-->"
+    assert rels[0].kind == .Association
+    assert rels[0].line == 8u32
+    let notes = fascia.core.ir.Document.notes(next)
+    assert notes.len() == 1u64
+    assert notes[0].target == "session"
+    assert notes[0].lines[0] == "memo"
+    assert notes[0].line == 9u32
+    assert next.items.len() == 6u64
+    assert fascia.core.ir.Document.elements(doc)[0].kind == .Class
+
+    let want = "@startuml\npackage auth {\n  interface Session <<entity>> <<aggregate>> as session {\n    +id: SessionId\n  }\n  class Token as token {\n  }\n  Session --> Token : issues\n  note right of session : memo\n}\n@enduml\n"
+    let emitted = fascia.core.plantuml.emit_document(next)
+    assert emitted == want
+    let reparsed = fascia.core.plantuml.parse_document(emitted)
+    assert reparsed.diagnostics.len() == 0u64
+    let reparsed_els = fascia.core.ir.Document.elements(reparsed)
+    assert reparsed_els[0].kind == .Interface
+    assert reparsed_els[0].id == "session"
+    assert reparsed_els[0].qualified_name == "auth.Session"
+    assert reparsed_els[0].package_path.len() == 1u64
+    assert reparsed_els[0].package_path[0] == "auth"
+    assert reparsed_els[0].stereotypes.len() == 2u64
+    assert reparsed_els[0].members.len() == 1u64
+    assert reparsed_els[0].members[0].text == "+id: SessionId"
+    assert fascia.core.plantuml.emit_document(reparsed) == emitted
+}
+
+test "retype rejects unknown targets and collisions" {
+    let doc = parse_clean("@startuml\nclass A as a {\n}\n@enduml\n")
+    assert_edit_error(
+        run_retype(doc, "ghost", .Interface),
+        0u32,
+        zero_diag_span(),
+        "unknown element 'ghost'",
+    )
+
+    let dup = parse_clean("@startuml\nclass A {\n}\nenum A {\n}\n@enduml\n")
+    assert_edit_error(
+        run_retype(dup, "A", .Enum),
+        2u32,
+        line_diag_span(2u32),
+        "name 'A' is already in use",
+    )
+
+    let alias_dup = parse_clean("@startuml\nclass A as shared {\n}\npackage p as shared {\n}\n@enduml\n")
+    assert_edit_error(
+        run_retype(alias_dup, "A", .Interface),
+        2u32,
+        line_diag_span(2u32),
+        "name 'A' is already in use",
+    )
+}

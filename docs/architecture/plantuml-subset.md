@@ -346,10 +346,21 @@ opaque-line policy.
 - `examples/skeleton.puml` — canonical walking-skeleton fixture (trimmed
   auth subsystem). `parse → emit` byte-identical; layout invariants; live
   reload demo.
-- `examples/golden-path.puml` — full illustrative mock-up from the plan,
-  kept as a target fixture (not all lines are in the subset yet; check
-  `docs/architecture/plantuml-subset.md` before using it as a round-trip
-  golden).
-- Additional golden fixtures covering the expanded class subset (packages,
-  stereotypes, classified members, relation kinds, notes) are tracked in
-  issue #15.
+- `examples/golden-path.puml` — full illustrative mock-up from the plan.
+  Parses cleanly with zero diagnostics and round-trips byte-identically
+  under the expanded class subset.
+- `examples/subset-canonical.puml` — the accepted canonical example above
+  (packages, stereotypes, classified members, relation kinds, inline and
+  block notes). Parses with zero diagnostics and round-trips
+  byte-identically; the comment survives verbatim.
+- `examples/subset-noncanonical.puml` — the accepted but non-canonical
+  example above. Re-emits to the canonical golden text with preserved IR
+  semantics and is stable across repeated round-trips.
+- `examples/subset-rejected.puml` — the rejected subset-syntax example
+  above (opaque `skinparam`, malformed stereotype header and floating
+  note). Lines are preserved verbatim in order with one warning per line
+  and emitted unchanged.
+
+Round-trip, semantic-preservation, comment/opaque-preservation and
+`std.Tape` property coverage for these fixtures lives in
+`src/core/plantuml/emit_tests.blood`.

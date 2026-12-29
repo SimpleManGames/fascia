@@ -31,3 +31,34 @@ test "opaque lines and comments survive emission verbatim" {
     assert emitted.contains("skinparam shadowing false\n")
     assert emitted.contains("class A as a {\n  +x: int\n}\n")
 }
+
+test "canonical fixture with packages stereotypes members notes and qualified relations round-trips byte-identically" {
+    let text = "@startuml\n' auth subsystem\npackage auth <<layer>> as auth_pkg {\n  class Session <<entity>> <<aggregate>> as session {\n    +id: SessionId\n    +{static} counter: int\n    +{abstract} expire(): ()\n  }\n  namespace internal <<infra>> {\n    class Token <<entity>> {\n      ~tokenId: str\n    }\n  }\n  note right of session : In memory only\n  note bottom of auth\n    first line\n    second line\n  end note\n}\nsession \"1\" o-- \"*\" auth.internal.Token : issues\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    let emitted = emit_document(doc)
+    assert emitted == text
+}
+
+test "non-canonical packages stereotypes members and notes emit canonically and stably" {
+    let text = "@startuml\npackage   bare\npackage   auth   <<layer>>   as   auth_pkg   {\n  class   Session   as   session   <<entity>>   <<aggregate>>   {\n      +id: SessionId\n      +  kept   spacing : int\n  }\n  class   Empty   as   empty\n  note bottom of auth\n        first line\n    second line\n  end note\n}\n@enduml\n"
+    let doc = parse_document(text)
+    assert doc.diagnostics.len() == 0u64
+    let want = "@startuml\npackage bare {\n}\npackage auth <<layer>> as auth_pkg {\n  class Session <<entity>> <<aggregate>> as session {\n    +id: SessionId\n    +  kept   spacing : int\n  }\n  class Empty as empty {\n  }\n  note bottom of auth\n    first line\n    second line\n  end note\n}\n@enduml\n"
+    let first = emit_document(doc)
+    assert first == want
+    let reparsed = parse_document(first)
+    assert reparsed.diagnostics.len() == 0u64
+    let second = emit_document(reparsed)
+    assert second == first
+}
+
+test "raw comment blank and opaque lines inside packages emit verbatim without re-indentation" {
+    let text = "@startuml\npackage auth {\n' comment at col 0 inside package\nskinparam monochrome true\n  class Session as session {\n    +id: SessionId\n  }\n\n}\n@enduml\n"
+    let doc = parse_document(text)
+    assert !fascia.core.ir.Document.has_errors(doc)
+    assert doc.diagnostics.len() == 1u64
+    assert doc.diagnostics[0].severity == .Warning
+    let emitted = emit_document(doc)
+    assert emitted == text
+}

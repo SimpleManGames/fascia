@@ -47,36 +47,36 @@ pub struct Theme {
     pub selection_border: ui.Color,
 }
 
-/// Dark theme palette. Seam placeholder: currently returns transparent token
-/// colours rather than the documented palette above; full promotion will
-/// populate the distinct documented values and wire paint to use them.
+/// Dark theme palette: the skeleton colours promoted to named tokens plus
+/// distinct hover and selection visuals.
 pub fn Theme.dark() -> Theme {
-    let clear = ui.Color.clear()
     Theme {
-        bg: clear,
-        surface: clear,
-        surface_alt: clear,
-        border: clear,
-        text: clear,
-        muted: clear,
-        edge: clear,
-        accent: clear,
-        interface_color: clear,
-        enum_color: clear,
-        abstract_color: clear,
-        hover_bg: clear,
-        hover_border: clear,
-        selection_bg: clear,
-        selection_border: clear,
+        bg: color_bg(),
+        surface: color_surface(),
+        surface_alt: color_surface_alt(),
+        border: color_border(),
+        text: color_text(),
+        muted: color_muted(),
+        edge: color_edge(),
+        accent: color_accent(),
+        interface_color: color_interface(),
+        enum_color: color_enum(),
+        abstract_color: color_abstract(),
+        hover_bg: ui.Color.srgb(31u8, 39u8, 51u8, 1.0),
+        hover_border: ui.Color.srgb(110u8, 118u8, 129u8, 1.0),
+        selection_bg: ui.Color.srgb(31u8, 42u8, 58u8, 1.0),
+        selection_border: ui.Color.srgb(240u8, 246u8, 252u8, 1.0),
     }
 }
 
 /// Border colour for an element kind from the named theme palette.
-/// Seam placeholder: currently returns transparent; full implementation maps
-/// Class -> accent, Interface -> interface_color, Enum -> enum_color,
-/// AbstractClass -> abstract_color.
-pub fn Theme.kind_border(_t: Theme, _kind: fascia.core.ir.ElementKind) -> ui.Color {
-    ui.Color.clear()
+pub fn Theme.kind_border(t: Theme, kind: fascia.core.ir.ElementKind) -> ui.Color {
+    match kind {
+        .Class => t.accent,
+        .Interface => t.interface_color,
+        .Enum => t.enum_color,
+        .AbstractClass => t.abstract_color,
+    }
 }
 
 pub fn color_bg() -> ui.Color { ui.Color.srgb(14u8, 17u8, 22u8, 1.0) }

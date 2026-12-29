@@ -21,54 +21,116 @@ pub struct Viewport {
     pub zoom: f64,
 }
 
+fn viewport_effective_zoom(zoom: f64) -> f64 {
+    if std.f64.is_finite(zoom) && zoom > 0.0 { zoom } else { 1.0 }
+}
+
+fn viewport_clamp_zoom(z: f64) -> f64 {
+    if z != z {
+        1.0
+    } else if z < MIN_ZOOM {
+        MIN_ZOOM
+    } else if z > MAX_ZOOM {
+        MAX_ZOOM
+    } else {
+        z
+    }
+}
+
+fn viewport_finite_or(x: f64, fallback: f64) -> f64 {
+    if std.f64.is_finite(x) { x } else { fallback }
+}
+
 /// Identity viewport: no pan, 1:1 scale.
 pub fn Viewport.identity() -> Viewport {
     Viewport { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 }
 }
 
-/// Transform a world-space point to screen space.
-/// Intended semantics: `(p.x * zoom + pan_x, p.y * zoom + pan_y)`.
-/// Seam placeholder: currently returns the point unchanged.
-pub fn Viewport.world_to_screen(_v: Viewport, p: fascia.core.layout.Point) -> fascia.core.layout.Point {
-    p
+/// Transform a world-space point to screen space:
+/// `(p.x * zoom + pan_x, p.y * zoom + pan_y)`.
+pub fn Viewport.world_to_screen(v: Viewport, p: fascia.core.layout.Point) -> fascia.core.layout.Point {
+    let z = viewport_effective_zoom(v.zoom)
+    fascia.core.layout.Point {
+        x: viewport_finite_or(p.x * z + v.pan_x, p.x),
+        y: viewport_finite_or(p.y * z + v.pan_y, p.y),
+    }
 }
 
-/// Transform a screen-space point to world space (inverse of `world_to_screen`).
-/// Intended semantics: `((p.x - pan_x) / zoom, (p.y - pan_y) / zoom)`.
-/// Seam placeholder: currently returns the point unchanged.
-pub fn Viewport.screen_to_world(_v: Viewport, p: fascia.core.layout.Point) -> fascia.core.layout.Point {
-    p
+/// Transform a screen-space point to world space (the inverse of
+/// `world_to_screen`): `((p.x - pan_x) / zoom, (p.y - pan_y) / zoom)`.
+pub fn Viewport.screen_to_world(v: Viewport, p: fascia.core.layout.Point) -> fascia.core.layout.Point {
+    let z = viewport_effective_zoom(v.zoom)
+    fascia.core.layout.Point {
+        x: viewport_finite_or((p.x - v.pan_x) / z, p.x),
+        y: viewport_finite_or((p.y - v.pan_y) / z, p.y),
+    }
 }
 
 /// Return a viewport panned by a screen-space delta `(dx, dy)`.
-/// Intended semantics: add `dx`/`dy` to `pan_x`/`pan_y`.
-/// Seam placeholder: currently returns `v` unchanged.
-pub fn Viewport.pan_by(v: Viewport, _dx: f64, _dy: f64) -> Viewport {
-    v
+pub fn Viewport.pan_by(v: Viewport, dx: f64, dy: f64) -> Viewport {
+    Viewport {
+        pan_x: viewport_finite_or(v.pan_x + dx, v.pan_x),
+        pan_y: viewport_finite_or(v.pan_y + dy, v.pan_y),
+        zoom: v.zoom,
+    }
 }
 
 /// Zoom by multiplying `zoom` by `factor`, keeping the world point under
-/// `anchor_screen` fixed on screen, and clamping the resulting zoom to
+/// `anchor_screen` fixed on screen and clamping the resulting zoom to
 /// `[MIN_ZOOM, MAX_ZOOM]`.
-/// Intended semantics: `new_zoom = clamp(zoom * factor, MIN_ZOOM, MAX_ZOOM)`;
-/// `world = screen_to_world(v, anchor_screen)`;
-/// `new_pan = anchor_screen - world * new_zoom`.
-/// Seam placeholder: currently returns `v` unchanged.
-pub fn Viewport.zoom_at(v: Viewport, _anchor_screen: fascia.core.layout.Point, _factor: f64) -> Viewport {
-    v
+pub fn Viewport.zoom_at(v: Viewport, anchor_screen: fascia.core.layout.Point, factor: f64) -> Viewport {
+    let z = viewport_effective_zoom(v.zoom)
+    let raw = z * factor
+    let new_zoom = if raw != raw { z } else { viewport_clamp_zoom(raw) }
+    let world = v.screen_to_world(anchor_screen)
+    Viewport {
+        pan_x: viewport_finite_or(anchor_screen.x - world.x * new_zoom, v.pan_x),
+        pan_y: viewport_finite_or(anchor_screen.y - world.y * new_zoom, v.pan_y),
+        zoom: new_zoom,
+    }
 }
 
 /// Compute a viewport that fits `content` (world rectangle) inside `view`
 /// (screen rectangle) with `margin` screen points on every side, centered.
-/// `zoom` is `min((view.w - 2*margin) / content.w,
-/// (view.h - 2*margin) / content.h)` clamped to `[MIN_ZOOM, MAX_ZOOM]`;
-/// an empty dimension is ignored (if both are empty, `zoom = 1.0`).
-/// `pan = view.center - content.center * zoom`.
-/// Seam placeholder: currently returns the identity viewport.
+/// Empty content dimensions are ignored; if both are empty zoom is 1.0.
+/// The resulting zoom is clamped to `[MIN_ZOOM, MAX_ZOOM]`.
 pub fn Viewport.fit(
-    _content: fascia.core.layout.Rect,
-    _view: fascia.core.layout.Rect,
-    _margin: f64,
+    content: fascia.core.layout.Rect,
+    view: fascia.core.layout.Rect,
+    margin: f64,
 ) -> Viewport {
-    Viewport.identity()
+    let m = viewport_finite_or(margin, 0.0)
+    let raw_avail_w = view.w - 2.0 * m
+    let raw_avail_h = view.h - 2.0 * m
+    let avail_w = if std.f64.is_finite(raw_avail_w) && raw_avail_w > 0.0 { raw_avail_w } else { 0.0 }
+    let avail_h = if std.f64.is_finite(raw_avail_h) && raw_avail_h > 0.0 { raw_avail_h } else { 0.0 }
+
+    let has_w = std.f64.is_finite(content.w) && content.w > 0.0
+    let has_h = std.f64.is_finite(content.h) && content.h > 0.0
+    let have_ratio = false
+    let raw_zoom: f64 = 1.0
+    if has_w {
+        raw_zoom = avail_w / content.w
+        have_ratio = true
+    }
+    if has_h {
+        let ratio_h = avail_h / content.h
+        if !have_ratio || ratio_h < raw_zoom {
+            raw_zoom = ratio_h
+        }
+        have_ratio = true
+    }
+    let zoom = if have_ratio { viewport_clamp_zoom(raw_zoom) } else { 1.0 }
+
+    let cw = if std.f64.is_finite(content.w) { content.w } else { 0.0 }
+    let ch = if std.f64.is_finite(content.h) { content.h } else { 0.0 }
+    let cx = content.x + cw / 2.0
+    let cy = content.y + ch / 2.0
+    let vx = view.x + view.w / 2.0
+    let vy = view.y + view.h / 2.0
+    Viewport {
+        pan_x: viewport_finite_or(vx - cx * zoom, 0.0),
+        pan_y: viewport_finite_or(vy - cy * zoom, 0.0),
+        zoom,
+    }
 }

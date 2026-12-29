@@ -178,9 +178,20 @@ pub enum Severity {
     Warning,
 }
 
+/// Source range for a diagnostic: 1-based lines and byte columns,
+/// end-exclusive. The zero span `{0, 0, 0, 0}` means "no location".
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub start_line: u32,
+    pub start_col: u32,
+    pub end_line: u32,
+    pub end_col: u32,
+}
+
 pub struct Diagnostic {
     /// 1-based line number, or 0 when it refers to the whole file.
     pub line: u32,
+    pub span: Span,
     pub severity: Severity,
     pub message: str,
 }
@@ -384,7 +395,12 @@ pub fn clone_opt_str(v: Option<str>) -> Option<str> {
 
 /// Diagnostic helpers keep parser code short.
 pub fn Document.push_diagnostic(mut doc: Document, line: u32, severity: Severity, message: str) {
-    doc.diagnostics.push(Diagnostic { line, severity, message: message.clone() })
+    doc.diagnostics.push(Diagnostic {
+        line,
+        span: Span { start_line: 0u32, start_col: 0u32, end_line: 0u32, end_col: 0u32 },
+        severity,
+        message: message.clone(),
+    })
 }
 
 pub fn Document.push_raw(mut doc: Document, kind: RawKind, text: str, line: u32) {

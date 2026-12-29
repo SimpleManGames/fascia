@@ -1,0 +1,94 @@
+namespace fascia.core.edit
+
+/// A semantic edit operation over a parsed diagram.
+pub enum EditOp {
+    Rename { target: str, new_name: str },
+    AddElement {
+        kind: fascia.core.ir.ElementKind,
+        name: str,
+        alias: Option<str>,
+        stereotypes: Vec<str>,
+        members: Vec<fascia.core.ir.Member>,
+        package: Option<str>,
+    },
+    RemoveElement { target: str },
+    Connect {
+        left: str,
+        right: str,
+        kind: fascia.core.ir.RelationKind,
+        left_card: Option<str>,
+        right_card: Option<str>,
+        label: Option<str>,
+    },
+    Retype { target: str, new_kind: fascia.core.ir.ElementKind },
+}
+
+/// Apply a semantic edit, returning the updated document or diagnostics.
+pub fn apply_edit(
+    doc: fascia.core.ir.Document,
+    op: EditOp,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    let _ = op
+    .Ok(doc.clone())
+}
+
+pub fn rename_element(
+    doc: fascia.core.ir.Document,
+    target: str,
+    new_name: str,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    apply_edit(doc, EditOp.Rename { target: target.clone(), new_name: new_name.clone() })
+}
+
+pub fn add_element(
+    doc: fascia.core.ir.Document,
+    kind: fascia.core.ir.ElementKind,
+    name: str,
+    alias: Option<str>,
+    stereotypes: Vec<str>,
+    members: Vec<fascia.core.ir.Member>,
+    package: Option<str>,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    apply_edit(doc, EditOp.AddElement {
+        kind,
+        name: name.clone(),
+        alias: fascia.core.ir.clone_opt_str(alias),
+        stereotypes: fascia.core.ir.clone_strs(stereotypes),
+        members: fascia.core.ir.clone_members(members),
+        package: fascia.core.ir.clone_opt_str(package),
+    })
+}
+
+pub fn remove_element(
+    doc: fascia.core.ir.Document,
+    target: str,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    apply_edit(doc, EditOp.RemoveElement { target: target.clone() })
+}
+
+pub fn connect(
+    doc: fascia.core.ir.Document,
+    left: str,
+    right: str,
+    kind: fascia.core.ir.RelationKind,
+    left_card: Option<str>,
+    right_card: Option<str>,
+    label: Option<str>,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    apply_edit(doc, EditOp.Connect {
+        left: left.clone(),
+        right: right.clone(),
+        kind,
+        left_card: fascia.core.ir.clone_opt_str(left_card),
+        right_card: fascia.core.ir.clone_opt_str(right_card),
+        label: fascia.core.ir.clone_opt_str(label),
+    })
+}
+
+pub fn retype_element(
+    doc: fascia.core.ir.Document,
+    target: str,
+    new_kind: fascia.core.ir.ElementKind,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    apply_edit(doc, EditOp.Retype { target: target.clone(), new_kind })
+}

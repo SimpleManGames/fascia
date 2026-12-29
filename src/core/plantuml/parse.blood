@@ -43,7 +43,7 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
 
         if in_el {
             if trimmed == "@enduml" {
-                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: el_line, span: zero_span(), severity: .Error, message: "unclosed element block" })
+                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: el_line, span: unclosed_block_span(all_lines, el_line, count), severity: .Error, message: "unclosed element block" })
                 doc.items.push(fascia.core.ir.Item.Element(make_element(
                     el_kind,
                     el_name,
@@ -85,7 +85,7 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
             }
         } else if in_note {
             if trimmed == "@enduml" {
-                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: note_line, span: zero_span(), severity: .Error, message: "unclosed note block" })
+                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: note_line, span: unclosed_block_span(all_lines, note_line, count), severity: .Error, message: "unclosed note block" })
                 doc.items.push(fascia.core.ir.Item.Note(make_note(note_pos, note_target, note_lines, true, note_line)))
                 in_note = false
                 ended = true
@@ -105,18 +105,18 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
             if !started && !ended {
                 started = true
             } else {
-                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, span: zero_span(), severity: .Error, message: "unexpected @startuml" })
+                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, span: span_for_clean_line(clean, line_no), severity: .Error, message: "unexpected @startuml" })
                 doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Opaque, text: clean.clone(), line: line_no }))
             }
         } else if trimmed == "@enduml" {
             if started && !ended {
                 ended = true
             } else {
-                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, span: zero_span(), severity: .Warning, message: "unexpected @enduml preserved" })
+                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, span: span_for_clean_line(clean, line_no), severity: .Warning, message: "unexpected @enduml preserved" })
                 doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Opaque, text: clean.clone(), line: line_no }))
             }
         } else if !started || ended {
-            doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, span: zero_span(), severity: .Error, message: "line outside @startuml/@enduml frame" })
+            doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, span: span_for_clean_line(clean, line_no), severity: .Error, message: "line outside @startuml/@enduml frame" })
             doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Opaque, text: clean.clone(), line: line_no }))
         } else if trimmed.starts_with("'") {
             doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Comment, text: clean.clone(), line: line_no }))
@@ -127,7 +127,7 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
                 pkg_lines = pkg_lines.slice(0u64, new_len)
                 doc.items.push(fascia.core.ir.Item.PackageEnd(line_no))
             } else {
-                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, span: zero_span(), severity: .Warning, message: "unsupported line preserved" })
+                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, span: span_for_clean_line(clean, line_no), severity: .Warning, message: "unsupported line preserved" })
                 doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Opaque, text: clean.clone(), line: line_no }))
             }
         } else {
@@ -194,7 +194,7 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
                                 doc.items.push(fascia.core.ir.Item.Relation(move mut_r))
                             }
                             .None => {
-                                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, span: zero_span(), severity: .Warning, message: "unsupported line preserved" })
+                                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, span: span_for_clean_line(clean, line_no), severity: .Warning, message: "unsupported line preserved" })
                                 doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Opaque, text: clean.clone(), line: line_no }))
                             }
                         }
@@ -206,7 +206,7 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
     }
 
     if in_el {
-        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: el_line, span: zero_span(), severity: .Error, message: "unclosed element block" })
+        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: el_line, span: unclosed_block_span(all_lines, el_line, count), severity: .Error, message: "unclosed element block" })
         doc.items.push(fascia.core.ir.Item.Element(make_element(
             el_kind,
             el_name,
@@ -219,13 +219,13 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
         )))
     }
     if in_note {
-        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: note_line, span: zero_span(), severity: .Error, message: "unclosed note block" })
+        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: note_line, span: unclosed_block_span(all_lines, note_line, count), severity: .Error, message: "unclosed note block" })
         doc.items.push(fascia.core.ir.Item.Note(make_note(note_pos, note_target, note_lines, true, note_line)))
     }
     while pkg_lines.len() > 0u64 {
         let last_ix = pkg_lines.len() - 1u64
         let header_line = pkg_lines[last_ix]
-        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: header_line, span: zero_span(), severity: .Error, message: "unclosed package block" })
+        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: header_line, span: unclosed_block_span(all_lines, header_line, count), severity: .Error, message: "unclosed package block" })
         doc.items.push(fascia.core.ir.Item.PackageEnd(count.to_u32()))
         pkg_names = pkg_names.slice(0u64, last_ix)
         pkg_lines = pkg_lines.slice(0u64, last_ix)
@@ -250,7 +250,7 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
         }
     }
     for u in move unknown {
-        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: u.0, span: zero_span(), severity: .Warning, message: u.1 })
+        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: u.0, span: span_for_line(all_lines, u.0), severity: .Warning, message: u.1 })
     }
 
     // Validate note anchors against elements and packages.
@@ -258,7 +258,7 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
     for n in notes {
         if fascia.core.ir.Document.find_element_index(doc, n.target).is_none()
             && fascia.core.ir.Document.find_package_index(doc, n.target).is_none() {
-            doc.diagnostics.push(fascia.core.ir.Diagnostic { line: n.line, span: zero_span(), severity: .Warning, message: "unknown note target '${n.target}'" })
+            doc.diagnostics.push(fascia.core.ir.Diagnostic { line: n.line, span: span_for_line(all_lines, n.line), severity: .Warning, message: "unknown note target '${n.target}'" })
         }
     }
     move doc
@@ -266,6 +266,50 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
 
 fn zero_span() -> fascia.core.ir.Span {
     fascia.core.ir.Span { start_line: 0u32, start_col: 0u32, end_line: 0u32, end_col: 0u32 }
+}
+
+fn is_space_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 11u8 || b == 12u8
+}
+
+fn leading_whitespace_bytes(clean: str) -> u32 {
+    let i: u64 = 0u64
+    while i < clean.len() && is_space_byte(clean.byte(i)) {
+        i += 1u64
+    }
+    i.to_u32()
+}
+
+fn span_for_clean_line(clean: str, line_no: u32) -> fascia.core.ir.Span {
+    let start_col = leading_whitespace_bytes(clean) + 1u32
+    let trimmed_len = clean.trim().len().to_u32()
+    fascia.core.ir.Span {
+        start_line: line_no,
+        start_col,
+        end_line: line_no,
+        end_col: start_col + trimmed_len,
+    }
+}
+
+fn span_for_line(all_lines: Vec<str>, line_no: u32) -> fascia.core.ir.Span {
+    let raw_line = all_lines[line_no.to_u64() - 1u64]
+    let clean = raw_line.replace("\r", "")
+    span_for_clean_line(clean, line_no)
+}
+
+fn unclosed_block_span(all_lines: Vec<str>, header_line: u32, count: u64) -> fascia.core.ir.Span {
+    let header_raw = all_lines[header_line.to_u64() - 1u64]
+    let header_clean = header_raw.replace("\r", "")
+    let start_col = leading_whitespace_bytes(header_clean) + 1u32
+    let last_raw = all_lines[count - 1u64]
+    let last_clean = last_raw.replace("\r", "")
+    let end_col = last_clean.len().to_u32() + 1u32
+    fascia.core.ir.Span {
+        start_line: header_line,
+        start_col,
+        end_line: count.to_u32(),
+        end_col,
+    }
 }
 
 fn join_qualified(parts: Vec<str>, name: str) -> str {

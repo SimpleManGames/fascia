@@ -1215,3 +1215,96 @@ test "multiplicity cards on side borders avoid node card interiors" {
         ei += 1u64
     }
 }
+
+fn route_crosses_any_node(l: Layout, e: Edge, include_endpoints: bool) -> bool {
+    let si: u64 = 0u64
+    while si + 1u64 < e.route.len() {
+        let p0 = e.route[si]
+        let p1 = e.route[si + 1u64]
+        let ni: u64 = 0u64
+        while ni < l.nodes.len() {
+            let is_endpoint = ni == e.from_ix || ni == e.to_ix
+            if include_endpoints || !is_endpoint {
+                if segment_hits_interior(p0, p1, l.nodes[ni].rect) {
+                    return true
+                }
+            }
+            ni += 1u64
+        }
+        si += 1u64
+    }
+    false
+}
+
+test "routing fallback avoids non-endpoint node interiors on dense fixture" {
+    let text = "@startuml\nclass A as a {\n}\nclass L as l {\n  +x: T\n}\nclass S as s {\n}\nclass R as r {\n  +y: T\n}\nclass B as b {\n}\nclass T as t {\n}\na --> l\na --> s\na --> r\ns --> b\nb --> t\ns --> t\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.nodes.len() == 6u64
+    assert l.edges.len() == 6u64
+    let ei: u64 = 0u64
+    while ei < l.edges.len() {
+        let e = l.edges[ei]
+        assert e.route.len() >= 2u64
+        assert e.route[0] == e.from
+        assert e.route[e.route.len() - 1u64] == e.to
+        for p in e.route {
+            assert std.f64.is_finite(p.x) && std.f64.is_finite(p.y)
+        }
+        assert on_border(l.nodes[e.from_ix].rect, e.from)
+        assert on_border(l.nodes[e.to_ix].rect, e.to)
+        assert !route_crosses_any_node(l, e, false)
+        ei += 1u64
+    }
+}
+
+test "routed edges avoid their own endpoint node interiors" {
+    let text = "@startuml\nclass NW as a {\n}\nclass NiiWiiWiiWiiWii as b {\n  +f0: T0\n}\nclass NiWiiWiiWiiWiiWiiWiiWiiWiiWi as c {\n  +f0: T0\n  +f1: T0\n}\nclass NiiWiiWii as d {\n  +f0: T1\n}\nclass NiWiiWiiWiiWiiWiiWiiWi as e {\n  +f0: T1\n  +f1: T1\n}\nclass NWiiWii as f {\n  +f0: T1\n  +f1: T1\n  +f2: T1\n}\nclass NiiWiiWiiWiiWiiWiiWi as g {\n}\na --> d\na --> e\na --> f\na --> g\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.nodes.len() == 7u64
+    assert l.edges.len() == 4u64
+    let ei: u64 = 0u64
+    while ei < l.edges.len() {
+        let e = l.edges[ei]
+        assert e.route.len() >= 2u64
+        assert e.route[0] == e.from
+        assert e.route[e.route.len() - 1u64] == e.to
+        for p in e.route {
+            assert std.f64.is_finite(p.x) && std.f64.is_finite(p.y)
+        }
+        assert on_border(l.nodes[e.from_ix].rect, e.from)
+        assert on_border(l.nodes[e.to_ix].rect, e.to)
+        assert !route_crosses_any_node(l, e, true)
+        ei += 1u64
+    }
+}
+
+fn find_edge(l: Layout, from_id: str, to_id: str) -> u64 {
+    let fi = find_node(l, from_id)
+    let ti = find_node(l, to_id)
+    let ei: u64 = 0u64
+    while ei < l.edges.len() {
+        if l.edges[ei].from_ix == fi && l.edges[ei].to_ix == ti {
+            return ei
+        }
+        ei += 1u64
+    }
+    l.edges.len()
+}
+
+test "routing avoids target node interior on layered fixture" {
+    let text = "@startuml\nclass N00 as n_0_0 {\n}\nclass N01 as n_0_1 {\n}\nclass N10 as n_1_0 {\n}\nclass N11 as n_1_1 {\n  +f: T\n}\nclass N12 as n_1_2 {\n}\nclass N13 as n_1_3 {\n}\nclass N14 as n_1_4 {\n}\nclass N20 as n_2_0 {\n}\nclass N21 as n_2_1 {\n}\nclass N30 as n_3_0 {\n}\nclass N31 as n_3_1 {\n}\nclass N32 as n_3_2 {\n}\nn_0_0 --> n_1_0\nn_0_0 --> n_1_1\nn_0_0 --> n_1_2\nn_0_0 --> n_1_3\nn_0_0 --> n_1_4\nn_1_0 --> n_2_0\nn_1_0 --> n_2_1\nn_2_0 --> n_3_0\nn_2_0 --> n_3_1\nn_2_0 --> n_3_2\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.nodes.len() == 12u64
+    let target_ix = find_edge(l, "n_1_0", "n_2_1")
+    assert target_ix < l.edges.len()
+    let e = l.edges[target_ix]
+    assert e.route.len() >= 2u64
+    assert e.route[0] == e.from
+    assert e.route[e.route.len() - 1u64] == e.to
+    for p in e.route {
+        assert std.f64.is_finite(p.x) && std.f64.is_finite(p.y)
+    }
+    assert on_border(l.nodes[e.from_ix].rect, e.from)
+    assert on_border(l.nodes[e.to_ix].rect, e.to)
+    assert !route_crosses_any_node(l, e, true)
+}

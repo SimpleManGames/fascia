@@ -246,8 +246,45 @@ input re-emits canonically and remains stable across repeated round-trips.
 
 ### Diagnostics
 
-`Diagnostic { line, severity, message }` with `line` 1-based (0 for
-file-level diagnostics):
+`Diagnostic { line, span, severity, message }`. `line` is 1-based (0 for
+file-level diagnostics) and kept in sync with `span.start_line` when located.
+`span` is:
+
+```blood
+pub struct Span {
+    pub start_line: u32,
+    pub start_col: u32,
+    pub end_line: u32,
+    pub end_col: u32,
+}
+```
+
+Lines and byte columns are 1-based; `end` is exclusive. The zero span
+`{0, 0, 0, 0}` means "no location".
+
+Span coverage rules:
+
+- **Single-line diagnostics** on line L span the trimmed content of the line:
+  `start_line = end_line = L`, `start_col = leading_whitespace_bytes + 1`
+  (bytes, not display columns), and
+  `end_col = start_col + trimmed_byte_length`. Leading indentation and trailing
+  whitespace are excluded. Input is split on LF and `\r` is stripped from each
+  line before measuring, so CRLF columns/lengths exclude the carriage return.
+  This applies to unexpected `@startuml`, unexpected `@enduml` preserved, line
+  outside frame, unsupported line preserved, unresolved relation endpoints
+  (spanning the relation line) and unresolved note targets (spanning the note
+  header line, including block note headers).
+- **Unclosed block diagnostics** (`unclosed element block`, `unclosed note
+  block`, `unclosed package block`, whether found at EOF or by `@enduml`
+  inside an open block) span from the block header's first content column
+  through the last source content line: `start_line = header_line`,
+  `start_col = leading_whitespace_bytes(header line) + 1`,
+  `end_line = last content line number` (excluding a single trailing newline
+  terminator), `end_col = byte length of that line (CR stripped) + 1`.
+- **Whole-file diagnostics** (`missing @startuml`, `missing @enduml`) use
+  `line = 0` and the zero span `{0, 0, 0, 0}`.
+
+Messages and severities:
 
 - `Error`: missing `@startuml` / `@enduml`, unexpected `@startuml`, line
   outside frame, unclosed element block, unclosed package block, unclosed note
@@ -256,7 +293,9 @@ file-level diagnostics):
   preserved, malformed element/package/note/relation header (falls back to
   opaque), unresolved relation endpoint, unresolved note target.
 
-The parser never traps on arbitrary input.
+The parser never traps on arbitrary input. Semantic edit diagnostics
+(`fascia.core.edit`) reuse `Diagnostic` with `.Error` severity and follow the
+same line/span conventions; see [editing.md](editing.md).
 
 ### Accepted / rejected examples
 

@@ -1,6 +1,6 @@
 namespace fascia.core.plantuml
 
-/// Tolerant, line-oriented parser for the documented v0 class-diagram subset
+/// Tolerant, line-oriented parser for the documented class-diagram subset
 /// (`docs/architecture/plantuml-subset.md`). It never traps on arbitrary
 /// input: unsupported lines become opaque `Raw` items with a diagnostic.
 ///
@@ -19,8 +19,20 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
     let el_kind = fascia.core.ir.ElementKind.Class
     let el_name = ""
     let el_alias: Option<str> = .None
+    let el_stereotypes: Vec<str> = []
+    let el_package_path: Vec<str> = []
+    let el_qualified_name = ""
     let el_line: u32 = 0u32
     let el_members: Vec<fascia.core.ir.Member> = []
+
+    let in_note = false
+    let note_pos = fascia.core.ir.NotePosition.Left
+    let note_target = ""
+    let note_line: u32 = 0u32
+    let note_lines: Vec<str> = []
+
+    let pkg_names: Vec<str> = []
+    let pkg_lines: Vec<u32> = []
 
     let i: u64 = 0u64
     while i < count {
@@ -31,19 +43,34 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
 
         if in_el {
             if trimmed == "}" {
-                doc.items.push(fascia.core.ir.Item.Element(make_element(el_kind, el_name, el_alias, el_members, el_line)))
+                doc.items.push(fascia.core.ir.Item.Element(make_element(
+                    el_kind,
+                    el_name,
+                    el_alias,
+                    el_stereotypes,
+                    el_package_path,
+                    el_qualified_name,
+                    el_members,
+                    el_line,
+                )))
                 in_el = false
                 el_name = ""
                 el_alias = .None
+                el_stereotypes = []
+                el_package_path = []
+                el_qualified_name = ""
                 el_members = []
             } else if trimmed.len() > 0u64 {
-                el_members.push(fascia.core.ir.Member {
-                    text: trimmed.clone(),
-                    visibility: .None,
-                    kind: .Field,
-                    is_static: false,
-                    is_abstract: false,
-                })
+                el_members.push(classify_member(trimmed))
+            }
+        } else if in_note {
+            if trimmed == "end note" {
+                doc.items.push(fascia.core.ir.Item.Note(make_note(note_pos, note_target, note_lines, true, note_line)))
+                in_note = false
+                note_target = ""
+                note_lines = []
+            } else {
+                note_lines.push(trimmed.clone())
             }
         } else if trimmed.len() == 0u64 {
             doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Blank, text: clean.clone(), line: line_no }))
@@ -66,30 +93,84 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
             doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Opaque, text: clean.clone(), line: line_no }))
         } else if trimmed.starts_with("'") {
             doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Comment, text: clean.clone(), line: line_no }))
+        } else if trimmed == "}" {
+            if pkg_names.len() > 0u64 {
+                let new_len = pkg_names.len() - 1u64
+                pkg_names = pkg_names.slice(0u64, new_len)
+                pkg_lines = pkg_lines.slice(0u64, new_len)
+                doc.items.push(fascia.core.ir.Item.PackageEnd(line_no))
+            } else {
+                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, severity: .Warning, message: "unsupported line preserved" })
+                doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Opaque, text: clean.clone(), line: line_no }))
+            }
         } else {
-            let header = parse_element_header(trimmed)
-            if header is .Some(h) {
-                if h.has_body {
-                    in_el = true
-                    el_kind = h.kind
-                    el_name = h.name.clone()
-                    el_alias = fascia.core.ir.clone_opt_str(h.alias)
-                    el_line = line_no
-                    el_members = []
+            let pkg_header = parse_package_header(trimmed)
+            if pkg_header is .Some(ph) {
+                let qualified_name = join_qualified(pkg_names, ph.name)
+                let pkg = make_package(ph.kind, ph.name, ph.alias, ph.stereotypes, qualified_name, line_no)
+                doc.items.push(fascia.core.ir.Item.PackageStart(pkg))
+                if ph.has_body {
+                    pkg_names.push(ph.name.clone())
+                    pkg_lines.push(line_no)
                 } else {
-                    doc.items.push(fascia.core.ir.Item.Element(make_element(h.kind, h.name, h.alias, [], line_no)))
+                    doc.items.push(fascia.core.ir.Item.PackageEnd(line_no))
                 }
             } else {
-                let rel = parse_relation(trimmed)
-                match move rel {
-                    .Some(r) => {
-                        let mut_r = r
-                        mut_r.line = line_no
-                        doc.items.push(fascia.core.ir.Item.Relation(move mut_r))
+                let el_header = parse_element_header(trimmed)
+                if el_header is .Some(h) {
+                    if h.has_body {
+                        in_el = true
+                        el_kind = h.kind
+                        el_name = h.name.clone()
+                        el_alias = fascia.core.ir.clone_opt_str(h.alias)
+                        el_stereotypes = fascia.core.ir.clone_strs(h.stereotypes)
+                        el_package_path = fascia.core.ir.clone_strs(pkg_names)
+                        el_qualified_name = join_qualified(pkg_names, h.name)
+                        el_line = line_no
+                        el_members = []
+                    } else {
+                        let qualified_name = join_qualified(pkg_names, h.name)
+                        let package_path = fascia.core.ir.clone_strs(pkg_names)
+                        doc.items.push(fascia.core.ir.Item.Element(make_element(
+                            h.kind,
+                            h.name,
+                            h.alias,
+                            h.stereotypes,
+                            package_path,
+                            qualified_name,
+                            [],
+                            line_no,
+                        )))
                     }
-                    .None => {
-                        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, severity: .Warning, message: "unsupported line preserved" })
-                        doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Opaque, text: clean.clone(), line: line_no }))
+                } else {
+                    let note_header = parse_note_header(trimmed)
+                    if note_header is .Some(nh) {
+                        let position = nh.position
+                        let target = nh.target.clone()
+                        if nh.text is .Some(inline_text) {
+                            let lines: Vec<str> = []
+                            lines.push(inline_text.clone())
+                            doc.items.push(fascia.core.ir.Item.Note(make_note(position, target, lines, false, line_no)))
+                        } else {
+                            in_note = true
+                            note_pos = position
+                            note_target = target.clone()
+                            note_line = line_no
+                            note_lines = []
+                        }
+                    } else {
+                        let rel = parse_relation(trimmed)
+                        match move rel {
+                            .Some(r) => {
+                                let mut_r = r
+                                mut_r.line = line_no
+                                doc.items.push(fascia.core.ir.Item.Relation(move mut_r))
+                            }
+                            .None => {
+                                doc.diagnostics.push(fascia.core.ir.Diagnostic { line: line_no, severity: .Warning, message: "unsupported line preserved" })
+                                doc.items.push(fascia.core.ir.Item.Raw(fascia.core.ir.RawLine { kind: .Opaque, text: clean.clone(), line: line_no }))
+                            }
+                        }
                     }
                 }
             }
@@ -99,7 +180,28 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
 
     if in_el {
         doc.diagnostics.push(fascia.core.ir.Diagnostic { line: el_line, severity: .Error, message: "unclosed element block" })
-        doc.items.push(fascia.core.ir.Item.Element(make_element(el_kind, el_name, el_alias, el_members, el_line)))
+        doc.items.push(fascia.core.ir.Item.Element(make_element(
+            el_kind,
+            el_name,
+            el_alias,
+            el_stereotypes,
+            el_package_path,
+            el_qualified_name,
+            el_members,
+            el_line,
+        )))
+    }
+    if in_note {
+        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: note_line, severity: .Error, message: "unclosed note block" })
+        doc.items.push(fascia.core.ir.Item.Note(make_note(note_pos, note_target, note_lines, true, note_line)))
+    }
+    while pkg_lines.len() > 0u64 {
+        let last_ix = pkg_lines.len() - 1u64
+        let header_line = pkg_lines[last_ix]
+        doc.diagnostics.push(fascia.core.ir.Diagnostic { line: header_line, severity: .Error, message: "unclosed package block" })
+        doc.items.push(fascia.core.ir.Item.PackageEnd(count.to_u32()))
+        pkg_names = pkg_names.slice(0u64, last_ix)
+        pkg_lines = pkg_lines.slice(0u64, last_ix)
     }
     if !started {
         doc.diagnostics.push(fascia.core.ir.Diagnostic { line: 0u32, severity: .Error, message: "missing @startuml" })
@@ -123,86 +225,370 @@ pub fn parse_document(text: str) -> fascia.core.ir.Document {
     for u in move unknown {
         doc.diagnostics.push(fascia.core.ir.Diagnostic { line: u.0, severity: .Warning, message: u.1 })
     }
+
+    // Validate note anchors against elements and packages.
+    let notes = fascia.core.ir.Document.notes(doc)
+    for n in notes {
+        if fascia.core.ir.Document.find_element_index(doc, n.target).is_none()
+            && fascia.core.ir.Document.find_package_index(doc, n.target).is_none() {
+            doc.diagnostics.push(fascia.core.ir.Diagnostic { line: n.line, severity: .Warning, message: "unknown note target '${n.target}'" })
+        }
+    }
     move doc
 }
 
-fn make_element(kind: fascia.core.ir.ElementKind, name: str, alias: Option<str>, members: Vec<fascia.core.ir.Member>, line: u32) -> fascia.core.ir.Element {
-    let qualified_name = name.clone()
+fn join_qualified(parts: Vec<str>, name: str) -> str {
+    let out = ""
+    let i: u64 = 0u64
+    while i < parts.len() {
+        if i > 0u64 {
+            out.push(".")
+        }
+        out.push(parts[i])
+        i += 1u64
+    }
+    if parts.len() > 0u64 {
+        out.push(".")
+    }
+    out.push(name)
+    out
+}
+
+fn classify_member(trimmed: str) -> fascia.core.ir.Member {
+    let text = trimmed.clone()
+    let visibility: Option<fascia.core.ir.MemberVisibility> = .None
+    let rest = trimmed.clone()
+    if trimmed.starts_with("+") {
+        visibility = .Some(.Public)
+        rest = trimmed[1u64..].trim().clone()
+    } else if trimmed.starts_with("-") {
+        visibility = .Some(.Private)
+        rest = trimmed[1u64..].trim().clone()
+    } else if trimmed.starts_with("#") {
+        visibility = .Some(.Protected)
+        rest = trimmed[1u64..].trim().clone()
+    } else if trimmed.starts_with("~") {
+        visibility = .Some(.PackagePrivate)
+        rest = trimmed[1u64..].trim().clone()
+    }
+    let is_static = false
+    let is_abstract = false
+    let signature = rest.clone()
+    let scanning = true
+    while scanning {
+        if signature.starts_with("{static}") {
+            is_static = true
+            signature = signature[8u64..].trim().clone()
+        } else if signature.starts_with("{abstract}") {
+            is_abstract = true
+            signature = signature[10u64..].trim().clone()
+        } else {
+            scanning = false
+        }
+    }
+    let kind: fascia.core.ir.MemberKind = if signature.contains("(") { .Method } else { .Field }
+    fascia.core.ir.Member {
+        text,
+        visibility,
+        kind,
+        is_static,
+        is_abstract,
+    }
+}
+
+fn make_element(
+    kind: fascia.core.ir.ElementKind,
+    name: str,
+    alias: Option<str>,
+    stereotypes: Vec<str>,
+    package_path: Vec<str>,
+    qualified_name: str,
+    members: Vec<fascia.core.ir.Member>,
+    line: u32,
+) -> fascia.core.ir.Element {
     let id = fascia.core.ir.element_id(kind, qualified_name, fascia.core.ir.clone_opt_str(alias))
     fascia.core.ir.Element {
         kind,
         name: name.clone(),
         alias: fascia.core.ir.clone_opt_str(alias),
-        stereotypes: [],
-        package_path: [],
-        qualified_name,
+        stereotypes: fascia.core.ir.clone_strs(stereotypes),
+        package_path: fascia.core.ir.clone_strs(package_path),
+        qualified_name: qualified_name.clone(),
         id,
         members: fascia.core.ir.clone_members(members),
         line,
     }
 }
 
+fn make_package(
+    kind: fascia.core.ir.PackageKind,
+    name: str,
+    alias: Option<str>,
+    stereotypes: Vec<str>,
+    qualified_name: str,
+    line: u32,
+) -> fascia.core.ir.Package {
+    let id = fascia.core.ir.package_id(kind, qualified_name, fascia.core.ir.clone_opt_str(alias))
+    fascia.core.ir.Package {
+        kind,
+        name: name.clone(),
+        alias: fascia.core.ir.clone_opt_str(alias),
+        stereotypes: fascia.core.ir.clone_strs(stereotypes),
+        qualified_name: qualified_name.clone(),
+        id,
+        line,
+    }
+}
+
+fn make_note(
+    position: fascia.core.ir.NotePosition,
+    target: str,
+    lines: Vec<str>,
+    is_block: bool,
+    line: u32,
+) -> fascia.core.ir.Note {
+    fascia.core.ir.Note {
+        position,
+        target: target.clone(),
+        lines: fascia.core.ir.clone_strs(lines),
+        is_block,
+        line,
+    }
+}
+
+struct HeaderHead {
+    head: str,
+    has_body: bool,
+}
+
+fn header_head(trimmed: str) -> Option<HeaderHead> {
+    let has_body = trimmed.ends_with("{")
+    let head = if has_body { trimmed[0u64..trimmed.len() - 1u64].trim() } else { trimmed.clone() }
+    if head.len() == 0u64 || head.contains("{") || head.contains("}") || head.contains("\"") {
+        return .None
+    }
+    .Some(HeaderHead { head: head.clone(), has_body })
+}
+
+fn tokenize(line: str) -> Vec<str> {
+    let expanded = line.replace("\t", " ")
+    let raw_tokens = expanded.split(" ")
+    let out: Vec<str> = []
+    for t in raw_tokens {
+        let tt = t.trim()
+        if tt.len() > 0u64 {
+            out.push(tt.clone())
+        }
+    }
+    out
+}
+
+struct HeaderTail {
+    alias: Option<str>,
+    stereotypes: Vec<str>,
+}
+
+fn parse_stereotype(tok: str) -> Option<str> {
+    if tok.len() <= 4u64 || !tok.starts_with("<<") || !tok.ends_with(">>") {
+        return .None
+    }
+    let inner = tok[2u64..tok.len() - 2u64].trim()
+    if inner.len() == 0u64 || inner.contains("<") || inner.contains(">") || inner.contains(" ") {
+        return .None
+    }
+    .Some(inner.clone())
+}
+
+fn parse_tail(toks: Vec<str>, start: u64) -> Option<HeaderTail> {
+    let alias: Option<str> = .None
+    let stereotypes: Vec<str> = []
+    let seen_as = false
+    let i = start
+    while i < toks.len() {
+        let tok = toks[i]
+        if tok == "as" {
+            if seen_as || i + 1u64 >= toks.len() {
+                return .None
+            }
+            let al = toks[i + 1u64]
+            if !is_valid_header_name(al) {
+                return .None
+            }
+            alias = .Some(al.clone())
+            seen_as = true
+            i += 2u64
+        } else if tok.starts_with("<<") {
+            let st = parse_stereotype(tok)
+            match st {
+                .Some(s) => {
+                    stereotypes.push(s.clone())
+                    i += 1u64
+                }
+                .None => return .None,
+            }
+        } else {
+            return .None
+        }
+    }
+    .Some(HeaderTail { alias, stereotypes })
+}
+
 struct ElementHeader {
     kind: fascia.core.ir.ElementKind,
     name: str,
     alias: Option<str>,
+    stereotypes: Vec<str>,
     has_body: bool,
 }
 
-/// Parse `kind name [as alias] [{]`. Returns none for lines that do not match
-/// the subset's element header grammar (caller falls through to relation/opaque).
+/// Parse `kind name [<<stereotype>>...] [as alias] [<<stereotype>>...] [{]`.
+/// Returns none for lines that do not match the subset's element header
+/// grammar (caller falls through to notes/relations/opaque).
 fn parse_element_header(trimmed: str) -> Option<ElementHeader> {
+    let split = header_head(trimmed)
+    if split is .None {
+        return .None
+    }
+    let hh = split ?? HeaderHead { head: "", has_body: false }
+    let toks = tokenize(hh.head)
+    if toks.len() < 2u64 {
+        return .None
+    }
     let kind = fascia.core.ir.ElementKind.Class
-    let rest: str = ""
-    if trimmed.starts_with("abstract class ") {
+    let name_ix: u64 = 1u64
+    if toks[0] == "abstract" {
+        if toks.len() < 2u64 || toks[1] != "class" {
+            return .None
+        }
         kind = .AbstractClass
-        rest = trimmed[15..].trim()
-    } else if trimmed.starts_with("class ") {
+        name_ix = 2u64
+    } else if toks[0] == "class" {
         kind = .Class
-        rest = trimmed[6..].trim()
-    } else if trimmed.starts_with("interface ") {
+        name_ix = 1u64
+    } else if toks[0] == "interface" {
         kind = .Interface
-        rest = trimmed[10..].trim()
-    } else if trimmed.starts_with("enum ") {
+        name_ix = 1u64
+    } else if toks[0] == "enum" {
         kind = .Enum
-        rest = trimmed[5..].trim()
+        name_ix = 1u64
     } else {
         return .None
     }
-    if rest.len() == 0u64 {
+    if toks.len() <= name_ix {
         return .None
     }
-    let has_body = rest.ends_with("{")
-    if has_body {
-        rest = rest[0..rest.len() - 1u64].trim()
-    }
-    if rest.len() == 0u64 || rest.contains("{") || rest.contains("}") || rest.contains("\"") {
+    let name = toks[name_ix]
+    if !is_valid_header_name(name) {
         return .None
     }
-    let name: str = rest.clone()
-    let alias: Option<str> = .None
-    if rest.contains(" as ") {
-        let idx = rest.find(" as ") ?? 0u64
-        let nm = rest[0..idx].trim()
-        let al = rest[idx + 4u64..].trim()
-        if nm.len() == 0u64 || al.len() == 0u64 || nm.contains(" ") || al.contains(" ") {
+    let tail = parse_tail(toks, name_ix + 1u64)
+    match tail {
+        .Some(t) => .Some(ElementHeader {
+            kind,
+            name: name.clone(),
+            alias: t.alias,
+            stereotypes: t.stereotypes,
+            has_body: hh.has_body,
+        }),
+        .None => .None,
+    }
+}
+
+struct PackageHeader {
+    kind: fascia.core.ir.PackageKind,
+    name: str,
+    alias: Option<str>,
+    stereotypes: Vec<str>,
+    has_body: bool,
+}
+
+/// Parse `(package|namespace) name [<<stereotype>>...] [as alias] ... [{]`.
+fn parse_package_header(trimmed: str) -> Option<PackageHeader> {
+    let split = header_head(trimmed)
+    if split is .None {
+        return .None
+    }
+    let hh = split ?? HeaderHead { head: "", has_body: false }
+    let toks = tokenize(hh.head)
+    if toks.len() < 2u64 {
+        return .None
+    }
+    let kind = fascia.core.ir.PackageKind.Package
+    if toks[0] == "package" {
+        kind = .Package
+    } else if toks[0] == "namespace" {
+        kind = .Namespace
+    } else {
+        return .None
+    }
+    let name = toks[1]
+    if !is_valid_header_name(name) {
+        return .None
+    }
+    let tail = parse_tail(toks, 2u64)
+    match tail {
+        .Some(t) => .Some(PackageHeader {
+            kind,
+            name: name.clone(),
+            alias: t.alias,
+            stereotypes: t.stereotypes,
+            has_body: hh.has_body,
+        }),
+        .None => .None,
+    }
+}
+
+struct NoteHeader {
+    position: fascia.core.ir.NotePosition,
+    target: str,
+    text: Option<str>,
+}
+
+fn parse_note_position_word(word: str) -> Option<fascia.core.ir.NotePosition> {
+    if word == "left" {
+        .Some(.Left)
+    } else if word == "right" {
+        .Some(.Right)
+    } else if word == "top" {
+        .Some(.Top)
+    } else if word == "bottom" {
+        .Some(.Bottom)
+    } else {
+        .None
+    }
+}
+
+/// Parse inline `note <pos> of <target> : <text>` and block
+/// `note <pos> of <target>` headers.
+fn parse_note_header(trimmed: str) -> Option<NoteHeader> {
+    if trimmed.contains("{") || trimmed.contains("}") {
+        return .None
+    }
+    let head: str = trimmed.clone()
+    let text: Option<str> = .None
+    if trimmed.contains(" : ") {
+        let idx = trimmed.find(" : ") ?? 0u64
+        head = trimmed[0u64..idx].trim().clone()
+        let body = trimmed[idx + 3u64..].trim()
+        if body.len() == 0u64 {
             return .None
         }
-        name = nm.clone()
-        alias = .Some(al.clone())
-    } else if rest.contains(" ") {
-        // Multi-word headers (stereotypes, generics with spaces, ...) are not in v0.
+        text = .Some(body.clone())
+    }
+    let toks = tokenize(head)
+    if toks.len() != 4u64 || toks[0] != "note" || toks[2] != "of" {
         return .None
     }
-    if !is_valid_endpoint(name) {
+    let pos_opt = parse_note_position_word(toks[1])
+    let position = match pos_opt {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let target = toks[3]
+    if !is_valid_header_name(target) {
         return .None
     }
-    if alias is .Some(a) {
-        if !is_valid_endpoint(a) {
-            return .None
-        }
-    }
-    .Some(ElementHeader { kind, name: name.clone(), alias, has_body })
+    .Some(NoteHeader { position, target: target.clone(), text })
 }
 
 fn is_arrow(tok: str) -> bool {
@@ -210,6 +596,22 @@ fn is_arrow(tok: str) -> bool {
         || tok == "<|--" || tok == "--|>" || tok == "<|.." || tok == "..|>"
         || tok == "o--" || tok == "--o" || tok == "*--" || tok == "--*"
         || tok == "o.." || tok == "..o" || tok == "*.." || tok == "..*"
+}
+
+fn relation_kind(arrow: str) -> fascia.core.ir.RelationKind {
+    if arrow == "<|--" || arrow == "--|>" {
+        .Extension
+    } else if arrow == "<|.." || arrow == "..|>" {
+        .Realization
+    } else if arrow == "o--" || arrow == "--o" || arrow == "o.." || arrow == "..o" {
+        .Aggregation
+    } else if arrow == "*--" || arrow == "--*" || arrow == "*.." || arrow == "..*" {
+        .Composition
+    } else if arrow == "..>" || arrow == "<.." || arrow == ".." {
+        .Dependency
+    } else {
+        .Association
+    }
 }
 
 fn is_valid_endpoint(s: str) -> bool {
@@ -223,6 +625,10 @@ fn is_valid_endpoint(s: str) -> bool {
         return false
     }
     true
+}
+
+fn is_valid_header_name(s: str) -> bool {
+    is_valid_endpoint(s) && !s.starts_with("<<") && !s.contains("<<") && !s.contains(">>")
 }
 
 fn unquote(tok: str) -> Option<str> {
@@ -242,21 +648,14 @@ fn parse_relation(trimmed: str) -> Option<fascia.core.ir.Relation> {
     let label: Option<str> = .None
     if trimmed.contains(" : ") {
         let idx = trimmed.find(" : ") ?? 0u64
-        head = trimmed[0..idx].trim().clone()
+        head = trimmed[0u64..idx].trim().clone()
         let lab = trimmed[idx + 3u64..].trim()
         if lab.len() == 0u64 {
             return .None
         }
         label = .Some(lab.clone())
     }
-    let raw_tokens = head.split(" ")
-    let toks: Vec<str> = []
-    for t in raw_tokens {
-        let tt = t.trim()
-        if tt.len() > 0u64 {
-            toks.push(tt.clone())
-        }
-    }
+    let toks = tokenize(head)
     if toks.len() < 3u64 {
         return .None
     }
@@ -312,7 +711,7 @@ fn parse_relation(trimmed: str) -> Option<fascia.core.ir.Relation> {
         left: left_name.clone(),
         left_card,
         arrow: toks[ai].clone(),
-        kind: .Association,
+        kind: relation_kind(toks[ai]),
         right_card,
         right: right_name.clone(),
         label,

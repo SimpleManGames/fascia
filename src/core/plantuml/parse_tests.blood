@@ -139,28 +139,21 @@ test "derived id is used when no alias is present" {
     assert els[1].id == "interface:Port"
 }
 
-fn opt_str_is(value: Option<str>, want: str) -> bool {
+priv fn opt_str_is(value: Option<str>, want: str) -> bool {
     match value {
         .Some(actual) => actual == want,
         .None => false,
     }
 }
 
-fn opt_str_is_none(value: Option<str>) -> bool {
+priv fn opt_str_is_none(value: Option<str>) -> bool {
     match value {
         .Some(_) => false,
         .None => true,
     }
 }
 
-fn opt_vis_is(value: Option<fascia.core.ir.MemberVisibility>, want: fascia.core.ir.MemberVisibility) -> bool {
-    match value {
-        .Some(actual) => actual == want,
-        .None => false,
-    }
-}
-
-fn diagnostic_matches(doc: fascia.core.ir.Document, line: u32, severity: fascia.core.ir.Severity, message: str) -> bool {
+priv fn diagnostic_matches(doc: fascia.core.ir.Document, line: u32, severity: fascia.core.ir.Severity, message: str) -> bool {
     for d in doc.diagnostics {
         if d.line == line && d.severity == severity && d.message == message {
             return true

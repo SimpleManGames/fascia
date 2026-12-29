@@ -16,6 +16,8 @@ pub const COL_GAP: f64 = 44.0
 /// Font sizes the measured layout targets (matches the painter fonts).
 pub const NAME_FONT_SIZE: f64 = 14.0
 pub const MEMBER_FONT_SIZE: f64 = 12.0
+pub const LABEL_FONT_SIZE: f64 = 12.0
+pub const CARD_FONT_SIZE: f64 = 11.0
 /// Maximum measured content width before text wraps inside a compartment.
 pub const MAX_CONTENT_W: f64 = 480.0
 /// Horizontal clearance for a routed edge detouring around node interiors.
@@ -47,6 +49,50 @@ pub struct TextMetrics {
     pub width: f64,
     pub height: f64,
     pub line_count: u64,
+}
+
+/// Font face used for deterministic core text metrics. Each face corresponds
+/// to a painter face: `.Semibold` for names, `.Mono` for members, `.Medium`
+/// for edge labels, `.Regular` for multiplicities/cards.
+@derive(Copy, Eq, Show)
+pub enum TextFace {
+    Regular,
+    Medium,
+    Semibold,
+    Mono,
+}
+
+/// Face-aware text metrics: intended per-character glyph advances by face,
+/// scaled by `font_size`, with block height from font metrics plus line gap.
+/// Seam placeholder: delegates to `measure_text` (uniform char-width estimate,
+/// identical results for every face) until the glyph metric model lands.
+pub fn measure_text_face(text: str, font_size: f64, face: TextFace) -> TextMetrics {
+    let _face = face
+    measure_text(text, font_size)
+}
+
+/// Face-aware line wrapping: intended to wrap against face-specific measured
+/// advances. Seam placeholder: ignores `face` and delegates to `wrap_text`.
+pub fn wrap_text_face(
+    text: str,
+    max_width: f64,
+    font_size: f64,
+    face: TextFace,
+) -> Vec<str> {
+    let _face = face
+    wrap_text(text, max_width, font_size)
+}
+
+/// Face-aware aggregate metrics: intended to sum face-specific advances for
+/// the widest line and use face-specific line height for the block. Seam
+/// placeholder: ignores `face` and delegates to `measure_lines`.
+pub fn measure_lines_face(
+    lines: Vec<str>,
+    font_size: f64,
+    face: TextFace,
+) -> TextMetrics {
+    let _face = face
+    measure_lines(lines, font_size)
 }
 
 /// Measure one line of `text` at `font_size`. Pure and deterministic: widths

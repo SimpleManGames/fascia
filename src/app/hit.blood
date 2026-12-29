@@ -1,0 +1,57 @@
+namespace fascia.app
+
+// Pure pointer hit-testing over computed layout geometry. Hit-testing works
+// against the public `fascia.core.layout.Layout` (node rects and clipped edge
+// segments) plus the current viewport; no `pkg/ui` or window state required.
+
+/// Screen-space distance (logical points) within which a connector segment is
+/// considered hit. `hit_test_world` uses this as world units; `hit_test_screen`
+/// scales it by `1 / zoom` so the target stays constant in screen points.
+pub const CONNECTOR_HIT_TOLERANCE: f64 = 6.0
+
+/// Result of a pointer hit-test: an element node, a connector edge, or nothing.
+/// The payload is an index into `Layout.nodes` or `Layout.edges` respectively.
+@derive(Copy, Eq, Show)
+pub enum HitTarget {
+    None,
+    Element(u64),
+    Connector(u64),
+}
+
+/// Hit-test a point in screen coordinates using `v` to convert it to world
+/// coordinates. Intended semantics: transform via `Viewport.screen_to_world`
+/// and test against the layout with screen-consistent connector tolerance
+/// (`CONNECTOR_HIT_TOLERANCE / zoom` world units).
+/// Seam placeholder: currently returns `.None`.
+pub fn hit_test_screen(
+    _l: fascia.core.layout.Layout,
+    _v: Viewport,
+    _screen: fascia.core.layout.Point,
+) -> HitTarget {
+    HitTarget.None
+}
+
+/// Hit-test a point in world (layout) coordinates using the default connector
+/// tolerance. Intended semantics: element boxes first (inclusive bounds, first
+/// match in layout order), then connector segments within
+/// `CONNECTOR_HIT_TOLERANCE` world units (first match in layout order),
+/// otherwise `.None`.
+/// Seam placeholder: currently returns `.None`.
+pub fn hit_test_world(
+    _l: fascia.core.layout.Layout,
+    _world: fascia.core.layout.Point,
+) -> HitTarget {
+    HitTarget.None
+}
+
+/// Hit-test a world point with an explicit connector tolerance in world units.
+/// Intended semantics match `hit_test_world` with `tolerance` instead of
+/// `CONNECTOR_HIT_TOLERANCE`.
+/// Seam placeholder: currently returns `.None`.
+pub fn hit_test_world_at(
+    _l: fascia.core.layout.Layout,
+    _world: fascia.core.layout.Point,
+    _tolerance: f64,
+) -> HitTarget {
+    HitTarget.None
+}

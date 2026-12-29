@@ -1,0 +1,74 @@
+namespace fascia.app
+
+// Pure, deterministic viewport state and coordinate transforms for the diagram
+// canvas. World coordinates are `fascia.core.layout` coordinates (before the
+// `DIAGRAM_PAD` painting offset); screen coordinates are logical points in the
+// diagram scroll content. `screen = world * zoom + pan`.
+
+/// Minimum allowed scale factor (`world -> screen`).
+pub const MIN_ZOOM: f64 = 0.25
+/// Maximum allowed scale factor (`world -> screen`).
+pub const MAX_ZOOM: f64 = 4.0
+/// Default margin (in screen points) kept around content by `Viewport.fit`.
+pub const FIT_MARGIN: f64 = 28.0
+
+/// Viewport pan/zoom state. `pan_x`/`pan_y` are screen-space translations and
+/// `zoom` is the world-to-screen scale, clamped to `[MIN_ZOOM, MAX_ZOOM]`.
+@derive(Copy, Eq, Show)
+pub struct Viewport {
+    pub pan_x: f64,
+    pub pan_y: f64,
+    pub zoom: f64,
+}
+
+/// Identity viewport: no pan, 1:1 scale.
+pub fn Viewport.identity() -> Viewport {
+    Viewport { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 }
+}
+
+/// Transform a world-space point to screen space.
+/// Intended semantics: `(p.x * zoom + pan_x, p.y * zoom + pan_y)`.
+/// Seam placeholder: currently returns the point unchanged.
+pub fn Viewport.world_to_screen(_v: Viewport, p: fascia.core.layout.Point) -> fascia.core.layout.Point {
+    p
+}
+
+/// Transform a screen-space point to world space (inverse of `world_to_screen`).
+/// Intended semantics: `((p.x - pan_x) / zoom, (p.y - pan_y) / zoom)`.
+/// Seam placeholder: currently returns the point unchanged.
+pub fn Viewport.screen_to_world(_v: Viewport, p: fascia.core.layout.Point) -> fascia.core.layout.Point {
+    p
+}
+
+/// Return a viewport panned by a screen-space delta `(dx, dy)`.
+/// Intended semantics: add `dx`/`dy` to `pan_x`/`pan_y`.
+/// Seam placeholder: currently returns `v` unchanged.
+pub fn Viewport.pan_by(v: Viewport, _dx: f64, _dy: f64) -> Viewport {
+    v
+}
+
+/// Zoom by multiplying `zoom` by `factor`, keeping the world point under
+/// `anchor_screen` fixed on screen, and clamping the resulting zoom to
+/// `[MIN_ZOOM, MAX_ZOOM]`.
+/// Intended semantics: `new_zoom = clamp(zoom * factor, MIN_ZOOM, MAX_ZOOM)`;
+/// `world = screen_to_world(v, anchor_screen)`;
+/// `new_pan = anchor_screen - world * new_zoom`.
+/// Seam placeholder: currently returns `v` unchanged.
+pub fn Viewport.zoom_at(v: Viewport, _anchor_screen: fascia.core.layout.Point, _factor: f64) -> Viewport {
+    v
+}
+
+/// Compute a viewport that fits `content` (world rectangle) inside `view`
+/// (screen rectangle) with `margin` screen points on every side, centered.
+/// `zoom` is `min((view.w - 2*margin) / content.w,
+/// (view.h - 2*margin) / content.h)` clamped to `[MIN_ZOOM, MAX_ZOOM]`;
+/// an empty dimension is ignored (if both are empty, `zoom = 1.0`).
+/// `pan = view.center - content.center * zoom`.
+/// Seam placeholder: currently returns the identity viewport.
+pub fn Viewport.fit(
+    _content: fascia.core.layout.Rect,
+    _view: fascia.core.layout.Rect,
+    _margin: f64,
+) -> Viewport {
+    Viewport.identity()
+}

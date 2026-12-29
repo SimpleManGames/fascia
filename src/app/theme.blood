@@ -1,7 +1,83 @@
 namespace fascia.app
 
-// Dark-first theme tokens for the walking skeleton. Kept in one place so
-// M2 can promote them to full named theme tokens (including a light theme).
+// Theme tokens for the walking skeleton and M2 dark theme. The `color_*`
+// helpers below remain the v0 painting palette; `Theme` is the named-token
+// seam that replaces them when the full theme promotion lands.
+
+/// Named dark theme token palette.
+///
+/// Intended dark values (M2, documented from the skeleton palette plus hover /
+/// selection additions):
+///
+/// | token | value | use |
+/// |---|---|---|
+/// | bg | `#0E1116` | window/scroll background |
+/// | surface | `#161B22` | node card fill |
+/// | surface_alt | `#1C222B` | header/chrome surface |
+/// | border | `#30363D` | subtle chrome |
+/// | text | `#E6EDF3` | primary text |
+/// | muted | `#8B949E` | secondary text/labels |
+/// | edge | `#7D8590` | connector strokes/arrowheads |
+/// | accent | `#58A6FF` | class border/app accent |
+/// | interface_color | `#D2A8FF` | interface border |
+/// | enum_color | `#7EE787` | enum border |
+/// | abstract_color | `#FFA657` | abstract class border |
+/// | hover_bg | `#1F2733` | hovered node/edge background |
+/// | hover_border | `#6E7681` | hovered node border |
+/// | selection_bg | `#1F2A3A` | selected node/edge background |
+/// | selection_border | `#F0F6FC` | selected node border |
+///
+/// All token values are pairwise distinct.
+@derive(Eq)
+pub struct Theme {
+    pub bg: ui.Color,
+    pub surface: ui.Color,
+    pub surface_alt: ui.Color,
+    pub border: ui.Color,
+    pub text: ui.Color,
+    pub muted: ui.Color,
+    pub edge: ui.Color,
+    pub accent: ui.Color,
+    pub interface_color: ui.Color,
+    pub enum_color: ui.Color,
+    pub abstract_color: ui.Color,
+    pub hover_bg: ui.Color,
+    pub hover_border: ui.Color,
+    pub selection_bg: ui.Color,
+    pub selection_border: ui.Color,
+}
+
+/// Dark theme palette. Seam placeholder: currently returns transparent token
+/// colours rather than the documented palette above; full promotion will
+/// populate the distinct documented values and wire paint to use them.
+pub fn Theme.dark() -> Theme {
+    let clear = ui.Color.clear()
+    Theme {
+        bg: clear,
+        surface: clear,
+        surface_alt: clear,
+        border: clear,
+        text: clear,
+        muted: clear,
+        edge: clear,
+        accent: clear,
+        interface_color: clear,
+        enum_color: clear,
+        abstract_color: clear,
+        hover_bg: clear,
+        hover_border: clear,
+        selection_bg: clear,
+        selection_border: clear,
+    }
+}
+
+/// Border colour for an element kind from the named theme palette.
+/// Seam placeholder: currently returns transparent; full implementation maps
+/// Class -> accent, Interface -> interface_color, Enum -> enum_color,
+/// AbstractClass -> abstract_color.
+pub fn Theme.kind_border(_t: Theme, _kind: fascia.core.ir.ElementKind) -> ui.Color {
+    ui.Color.clear()
+}
 
 pub fn color_bg() -> ui.Color { ui.Color.srgb(14u8, 17u8, 22u8, 1.0) }
 pub fn color_surface() -> ui.Color { ui.Color.srgb(22u8, 27u8, 34u8, 1.0) }

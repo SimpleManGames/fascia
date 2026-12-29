@@ -4,15 +4,76 @@ namespace fascia.app
 pub enum Msg {
     Poll,
     Quit,
+    /// Pointer moved to screen point `(x, y)` over the diagram canvas; updates
+    /// hover via `hit_test_screen` against the current layout and viewport.
+    PointerMove { x: f64, y: f64 },
+    /// Pointer left the diagram canvas; clears hover.
+    PointerLeave,
+    /// Pointer clicked at screen point `(x, y)` over the diagram canvas;
+    /// updates the selected element/connector via `hit_test_screen`.
+    PointerClick { x: f64, y: f64 },
+    /// Pan the viewport by a screen-space delta `(dx, dy)`.
+    Pan { dx: f64, dy: f64 },
+    /// Zoom by `factor` around screen anchor `(x, y)`.
+    Zoom { x: f64, y: f64, factor: f64 },
+    /// Fit the current diagram bounds into a `width` x `height` diagram view.
+    FitView { width: f64, height: f64 },
+    /// Clear the selected element/connector.
+    ClearSelection,
 }
 
-/// UI state for the walking skeleton: diagram path, current parsed+laid-out
-/// diagram, and a one-line status message. The watcher lives outside this
-/// struct (it is linear and borrowed by the runner's update closure in main).
+/// UI state for the diagram: diagram path, current parsed+laid-out diagram,
+/// one-line status message, and the M2 view state (viewport, hover and
+/// selection hit targets). The watcher lives outside this struct (it is linear
+/// and borrowed by the runner's update closure in main).
 pub struct AppState {
     pub path: str,
     pub diagram: fascia.io.Diagram,
     pub status: str,
+    pub viewport: Viewport = Viewport { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 },
+    pub hover: HitTarget = HitTarget.None,
+    pub selection: HitTarget = HitTarget.None,
+}
+
+/// Apply a message to the view state and collect any runner commands.
+/// `Poll` is a no-op here (main handles watcher polling separately).
+/// `Quit` asks the runner to exit; view messages update `viewport`, `hover`
+/// and `selection` through the pure viewport/hit-test seam. Seam stage: the
+/// viewport/hit-test functions are placeholders, so the view state transitions
+/// do not yet produce the documented behaviour.
+pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Quit => cmds.quit(),
+        .Poll => {}
+        .PointerMove { x, y } => {
+            let l = s.diagram.layout
+            let p = fascia.core.layout.Point { x, y }
+            s.hover = hit_test_screen(l, s.viewport, p)
+        }
+        .PointerLeave => {
+            s.hover = HitTarget.None
+        }
+        .PointerClick { x, y } => {
+            let l = s.diagram.layout
+            let p = fascia.core.layout.Point { x, y }
+            s.selection = hit_test_screen(l, s.viewport, p)
+        }
+        .Pan { dx, dy } => {
+            s.viewport = Viewport.pan_by(s.viewport, dx, dy)
+        }
+        .Zoom { x, y, factor } => {
+            let anchor = fascia.core.layout.Point { x, y }
+            s.viewport = Viewport.zoom_at(s.viewport, anchor, factor)
+        }
+        .FitView { width, height } => {
+            let l = s.diagram.layout
+            let view_rect = fascia.core.layout.Rect { x: 0.0, y: 0.0, w: width, h: height }
+            s.viewport = Viewport.fit(l.bounds, view_rect, DIAGRAM_PAD)
+        }
+        .ClearSelection => {
+            s.selection = HitTarget.None
+        }
+    }
 }
 
 pub fn status_line(doc: fascia.core.ir.Document, source_text: str) -> str {

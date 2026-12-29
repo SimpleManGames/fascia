@@ -369,3 +369,541 @@ test "ranking respects relation direction on a fork-join DAG" {
         assert e.to.y - e.from.y >= ROW_GAP - 0.001
     }
 }
+
+fn expect_rect(opt: Option<Rect>) -> Rect {
+    match opt {
+        .Some(r) => r,
+        .None => Rect { x: 0.0, y: 0.0, w: -1.0, h: -1.0 },
+    }
+}
+
+fn opt_rect_eq(a: Option<Rect>, b: Option<Rect>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => x == y,
+        (.None, .None) => true,
+        _ => false,
+    }
+}
+
+fn find_node(l: Layout, id: str) -> u64 {
+    let i: u64 = 0u64
+    while i < l.nodes.len() {
+        if l.nodes[i].id == id {
+            return i
+        }
+        i += 1u64
+    }
+    l.nodes.len()
+}
+
+/// True when segment `a`–`b` passes through the strict interior of `r`.
+/// Touching only the border does not count.
+fn segment_hits_interior(a: Point, b: Point, r: Rect) -> bool {
+    let x0 = r.x + 0.5
+    let x1 = r.x + r.w - 0.5
+    let y0 = r.y + 0.5
+    let y1 = r.y + r.h - 0.5
+    if x1 <= x0 || y1 <= y0 {
+        return false
+    }
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let t0 = 0.0
+    let t1 = 1.0
+    if test_absf(dx) < 1.0e-9 {
+        if a.x <= x0 || a.x >= x1 {
+            return false
+        }
+    } else {
+        let ta = (x0 - a.x) / dx
+        let tb = (x1 - a.x) / dx
+        let lo = if ta < tb { ta } else { tb }
+        let hi = if ta < tb { tb } else { ta }
+        if lo > t0 { t0 = lo }
+        if hi < t1 { t1 = hi }
+        if t0 > t1 { return false }
+    }
+    if test_absf(dy) < 1.0e-9 {
+        if a.y <= y0 || a.y >= y1 {
+            return false
+        }
+    } else {
+        let ta = (y0 - a.y) / dy
+        let tb = (y1 - a.y) / dy
+        let lo = if ta < tb { ta } else { tb }
+        let hi = if ta < tb { tb } else { ta }
+        if lo > t0 { t0 = lo }
+        if hi < t1 { t1 = hi }
+        if t0 > t1 { return false }
+    }
+    t1 - t0 > 1.0e-6
+}
+
+fn arrow_kinds_layout() -> Layout {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\na <|-- b\na --|> b\na <|.. b\na ..|> b\na o-- b\na --o b\na o.. b\na ..o b\na *-- b\na --* b\na *.. b\na ..* b\na --> b\na <-- b\na -- b\na ..> b\na <.. b\na .. b\n@enduml\n"
+    auto_layout(fascia.core.plantuml.parse_document(text))
+}
+
+test "measure_text is deterministic, finite and scales with length and font size" {
+    let a = measure_text("SessionStore", MEMBER_FONT_SIZE)
+    let b = measure_text("SessionStore", MEMBER_FONT_SIZE)
+    let longer = measure_text("SessionStoreWithLongerName", MEMBER_FONT_SIZE)
+    let larger = measure_text("SessionStore", NAME_FONT_SIZE)
+    assert a == b
+    assert a.line_count == 1u64
+    assert std.f64.is_finite(a.width) && std.f64.is_finite(a.height)
+    assert a.width > 0.0 && a.height > 0.0
+    assert longer.width > a.width
+    assert larger.width > a.width
+    assert larger.height > a.height
+}
+
+test "measure_lines aggregates widest line and total height" {
+    let lines: Vec<str> = []
+    lines.push("alpha")
+    lines.push("a much longer member line")
+    let m = measure_lines(lines, MEMBER_FONT_SIZE)
+    assert m.line_count == 2u64
+    assert near(m.width, measure_text("a much longer member line", MEMBER_FONT_SIZE).width)
+    let one: Vec<str> = []
+    one.push("alpha")
+    let m1 = measure_lines(one, MEMBER_FONT_SIZE)
+    assert m1.line_count == 1u64
+    assert m.height > m1.height
+}
+
+test "wrap_text wraps long text to measured width" {
+    let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda"
+    let max_width = measure_text("alpha beta gamma", MEMBER_FONT_SIZE).width + 1.0
+    let lines = wrap_text(text, max_width, MEMBER_FONT_SIZE)
+    assert lines.len() > 1u64
+    for line in lines {
+        assert line.len() > 0u64
+        assert measure_text(line, MEMBER_FONT_SIZE).width <= max_width + 0.001
+    }
+    assert std.text.join(lines, " ") == text
+}
+
+test "wrap_text preserves explicit line breaks" {
+    let lines = wrap_text("alpha\nbeta\ngamma", 1000.0, MEMBER_FONT_SIZE)
+    assert lines.len() == 3u64
+    assert lines[0] == "alpha"
+    assert lines[1] == "beta"
+    assert lines[2] == "gamma"
+    let single = wrap_text("Session", 1000.0, MEMBER_FONT_SIZE)
+    assert single.len() == 1u64
+    assert single[0] == "Session"
+}
+
+test "skeleton fixture splits compartments into fields and methods" provide { std.sys.Host } {
+    let l = fixture_layout()?
+    let store_ix = find_node(l, "session_store")
+    assert store_ix < l.nodes.len()
+    let store = l.nodes[store_ix]
+    assert store.compartments.len() == 3u64
+    assert store.compartments[0].kind == .Name
+    assert store.compartments[1].kind == .Fields
+    assert store.compartments[2].kind == .Methods
+    assert store.compartments[0].lines.len() == 1u64
+    assert store.compartments[0].lines[0] == "SessionStore"
+    assert store.compartments[1].lines.len() == 0u64
+    assert store.compartments[1].rect.h == 0.0
+    assert store.compartments[2].lines.len() == 3u64
+    assert store.compartments[2].lines[0] == "+find(id: SessionId): Option<Session>"
+    assert store.compartments[2].lines[1] == "+save(session: Session): ()"
+    assert store.compartments[2].lines[2] == "+revoke(id: SessionId): ()"
+
+    let signer_ix = find_node(l, "token_signer")
+    assert signer_ix < l.nodes.len()
+    let signer = l.nodes[signer_ix]
+    assert signer.compartments.len() == 3u64
+    assert signer.compartments[1].lines.len() == 0u64
+    assert signer.compartments[2].lines.len() == 2u64
+
+    let hmac_ix = find_node(l, "hmac_signer")
+    assert hmac_ix < l.nodes.len()
+    let hmac = l.nodes[hmac_ix]
+    assert hmac.compartments.len() == 3u64
+    assert hmac.compartments[1].lines.len() == 1u64
+    assert hmac.compartments[1].lines[0] == "+key: Secret"
+    assert hmac.compartments[2].lines.len() == 2u64
+    assert hmac.compartments[2].lines[0] == "+sign(claims: Claims): Token"
+    assert hmac.compartments[2].lines[1] == "+verify(token: Token): Result<Claims, SignError>"
+
+    let err_ix = find_node(l, "sign_error")
+    assert err_ix < l.nodes.len()
+    let err = l.nodes[err_ix]
+    assert err.compartments.len() == 3u64
+    assert err.compartments[1].lines.len() == 2u64
+    assert err.compartments[1].lines[0] == "Expired"
+    assert err.compartments[1].lines[1] == "BadSignature"
+    assert err.compartments[2].lines.len() == 0u64
+    assert err.compartments[2].rect.h == 0.0
+}
+
+test "compartment rects are finite, stacked, in bounds and measured" {
+    let text = "@startuml\nclass Session as session {\n  +id: SessionId\n  +{static} counter: int\n  +{abstract} expire(): ()\n  +save(session: Session): ()\n}\nclass Empty as empty {\n}\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.nodes.len() == 2u64
+    let expected = [CompartmentKind.Name, CompartmentKind.Fields, CompartmentKind.Methods]
+    for node in l.nodes {
+        assert node.compartments.len() == 3u64
+        let prev_bottom = 0.0
+        let total_h = 0.0
+        let ci: u64 = 0u64
+        while ci < node.compartments.len() {
+            let c = node.compartments[ci]
+            assert c.kind == expected[ci]
+            assert rect_finite(c.rect)
+            assert c.rect.x >= -0.001
+            assert c.rect.y >= prev_bottom - 0.001
+            assert c.rect.x + c.rect.w <= node.rect.w + 0.001
+            assert c.rect.y + c.rect.h <= node.rect.h + 0.001
+            let font = if c.kind == .Name { NAME_FONT_SIZE } else { MEMBER_FONT_SIZE }
+            for line in c.lines {
+                assert measure_text(line, font).width <= c.rect.w + 0.001
+            }
+            assert c.rect.h >= measure_lines(c.lines, font).height - 0.001
+            prev_bottom = c.rect.y + c.rect.h
+            total_h += c.rect.h
+            ci += 1u64
+        }
+        assert node.rect.h >= total_h - 0.001
+    }
+
+    let empty_ix = find_node(l, "empty")
+    assert empty_ix < l.nodes.len()
+    let empty = l.nodes[empty_ix]
+    assert empty.compartments.len() == 3u64
+    assert empty.compartments[0].lines.len() == 1u64
+    assert empty.compartments[0].lines[0] == "Empty"
+    assert empty.compartments[1].lines.len() == 0u64
+    assert empty.compartments[1].rect.h == 0.0
+    assert empty.compartments[2].lines.len() == 0u64
+    assert empty.compartments[2].rect.h == 0.0
+}
+
+test "wrapped compartment lines preserve member content" {
+    let long_member = "+reallyLongFieldNameWithManyCharactersAndAnEquallyLongTypeName: SomeNamespace.SomeVeryLongTypeName"
+    let text = "@startuml\nclass Wrapper as wrapper {\n  $long_member\n}\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.nodes.len() == 1u64
+    let node = l.nodes[0]
+    assert node.compartments.len() == 3u64
+    let fields = node.compartments[1]
+    assert fields.kind == .Fields
+    assert fields.lines.len() >= 1u64
+    let flat = std.text.join(fields.lines, "").replace(" ", "")
+    assert flat == long_member.replace(" ", "")
+    for line in fields.lines {
+        assert measure_text(line, MEMBER_FONT_SIZE).width <= fields.rect.w + 0.001
+    }
+}
+
+test "measured text drives node dimensions" {
+    let same_text = "MeasuredNameAndMemberText"
+    let long_name = "ReallyLongClassNameBeyondMinimumWidth"
+    let long_member = "+reallyLongMemberNameWithLotsOfCharacters: SomeVeryLongTypeName"
+    let short_doc = "@startuml\nclass A as a {\n}\n@enduml\n"
+    let name_doc = "@startuml\nclass $same_text as a {\n}\n@enduml\n"
+    let member_doc = "@startuml\nclass A as a {\n  $same_text\n}\n@enduml\n"
+    let long_name_doc = "@startuml\nclass $long_name as a {\n}\n@enduml\n"
+    let long_member_doc = "@startuml\nclass A as a {\n  $long_member\n}\n@enduml\n"
+    let two_members_doc = "@startuml\nclass A as a {\n  +a: int\n  +b: int\n}\n@enduml\n"
+
+    let short_l = auto_layout(fascia.core.plantuml.parse_document(short_doc))
+    let name_l = auto_layout(fascia.core.plantuml.parse_document(name_doc))
+    let member_l = auto_layout(fascia.core.plantuml.parse_document(member_doc))
+    let long_name_l = auto_layout(fascia.core.plantuml.parse_document(long_name_doc))
+    let long_member_l = auto_layout(fascia.core.plantuml.parse_document(long_member_doc))
+    let two_l = auto_layout(fascia.core.plantuml.parse_document(two_members_doc))
+
+    let short_node = short_l.nodes[0]
+    let name_node = name_l.nodes[0]
+    let member_node = member_l.nodes[0]
+    let long_name_node = long_name_l.nodes[0]
+    let long_member_node = long_member_l.nodes[0]
+    let two_node = two_l.nodes[0]
+
+    // Same character count in name vs member: the name is rendered at the
+    // larger name font size, so measured sizing makes that box wider.
+    assert name_node.rect.w > member_node.rect.w
+    assert long_name_node.rect.w > short_node.rect.w
+    assert long_member_node.rect.w > short_node.rect.w
+    assert two_node.rect.h > short_node.rect.h
+
+    // Wrapped or not, each box contains its widest measured line.
+    assert long_name_node.compartments.len() == 3u64
+    let name_w = measure_lines(long_name_node.compartments[0].lines, NAME_FONT_SIZE).width
+    assert long_name_node.rect.w >= name_w
+    assert long_member_node.compartments.len() == 3u64
+    let member_w = measure_lines(long_member_node.compartments[1].lines, MEMBER_FONT_SIZE).width
+    assert long_member_node.rect.w >= member_w
+}
+
+test "skeleton fixture edge routes and arrow kinds follow relations" provide { std.sys.Host } {
+    let l = fixture_layout()?
+    assert l.edges.len() == 3u64
+    for e in l.edges {
+        assert e.route.len() >= 2u64
+        assert e.route[0] == e.from
+        assert e.route[e.route.len() - 1u64] == e.to
+        assert on_border(l.nodes[e.from_ix].rect, e.from)
+        assert on_border(l.nodes[e.to_ix].rect, e.to)
+        for p in e.route {
+            assert std.f64.is_finite(p.x) && std.f64.is_finite(p.y)
+        }
+    }
+    assert l.edges[0].relation_kind == .Association
+    assert l.edges[0].arrow_kind == ArrowKind.Open
+    assert l.edges[1].relation_kind == .Realization
+    assert l.edges[1].arrow_kind == ArrowKind.Triangle
+    assert l.edges[2].relation_kind == .Dependency
+    assert l.edges[2].arrow_kind == ArrowKind.Open
+    assert l.edges[0].label_rect.is_some()
+    assert l.edges[1].label_rect.is_none()
+    assert l.edges[2].label_rect.is_some()
+    for e in l.edges {
+        assert e.from_card_rect.is_none()
+        assert e.to_card_rect.is_none()
+    }
+}
+
+test "routed edges avoid non-endpoint node interiors" {
+    // a -> b -> c plus a long edge a -> c that skips layer 1 (b).
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\na --> b\nb --> c\na --> c\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.nodes.len() == 3u64
+    assert l.edges.len() == 3u64
+    assert l.nodes[0].id == "a"
+    assert l.nodes[1].id == "b"
+    assert l.nodes[2].id == "c"
+    let ei: u64 = 0u64
+    while ei < l.edges.len() {
+        let e = l.edges[ei]
+        assert e.route.len() >= 2u64
+        assert e.route[0] == e.from
+        assert e.route[e.route.len() - 1u64] == e.to
+        for p in e.route {
+            assert std.f64.is_finite(p.x) && std.f64.is_finite(p.y)
+        }
+        let ni: u64 = 0u64
+        while ni < l.nodes.len() {
+            if ni != e.from_ix && ni != e.to_ix {
+                let seg_i: u64 = 0u64
+                while seg_i + 1u64 < e.route.len() {
+                    let p0 = e.route[seg_i]
+                    let p1 = e.route[seg_i + 1u64]
+                    assert !segment_hits_interior(p0, p1, l.nodes[ni].rect)
+                    seg_i += 1u64
+                }
+            }
+            ni += 1u64
+        }
+        ei += 1u64
+    }
+}
+
+test "edge label boxes are measured from the label text" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\na --> b : x\na --> b : a noticeably longer label\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.edges.len() == 2u64
+    assert l.edges[0].label_rect.is_some()
+    assert l.edges[1].label_rect.is_some()
+    let short = expect_rect(l.edges[0].label_rect)
+    let long = expect_rect(l.edges[1].label_rect)
+    assert rect_finite(short)
+    assert rect_finite(long)
+    assert short.w > 0.0 && short.h > 0.0
+    assert long.w > 0.0 && long.h > 0.0
+    assert long.w > short.w
+}
+
+test "edge multiplicity boxes are measured from card text" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\na \"1\" --> \"*\" b\na \"1234567890\" --> \"0..1\" b\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.edges.len() == 2u64
+    assert l.edges[0].from_card_rect.is_some()
+    assert l.edges[0].to_card_rect.is_some()
+    assert l.edges[1].from_card_rect.is_some()
+    assert l.edges[1].to_card_rect.is_some()
+    let short_from = expect_rect(l.edges[0].from_card_rect)
+    let long_from = expect_rect(l.edges[1].from_card_rect)
+    let short_to = expect_rect(l.edges[0].to_card_rect)
+    let longer_to = expect_rect(l.edges[1].to_card_rect)
+    assert rect_finite(short_from)
+    assert rect_finite(long_from)
+    assert rect_finite(short_to)
+    assert rect_finite(longer_to)
+    assert long_from.w > short_from.w
+    assert longer_to.w > short_to.w
+}
+
+test "edge label and card boxes match their optional fields" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\na --> b : uses\na \"1\" o-- \"*\" b : owns\na -- b\n@enduml\n"
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.edges.len() == 3u64
+    assert l.edges[0].label_rect.is_some()
+    assert l.edges[0].from_card_rect.is_none()
+    assert l.edges[0].to_card_rect.is_none()
+    assert l.edges[1].label_rect.is_some()
+    assert l.edges[1].from_card_rect.is_some()
+    assert l.edges[1].to_card_rect.is_some()
+    assert l.edges[2].label_rect.is_none()
+    assert l.edges[2].from_card_rect.is_none()
+    assert l.edges[2].to_card_rect.is_none()
+    for e in l.edges {
+        if e.label_rect is .Some(r) {
+            assert rect_finite(r)
+            assert r.w > 0.0 && r.h > 0.0
+        }
+        if e.from_card_rect is .Some(r) {
+            assert rect_finite(r)
+            assert r.w > 0.0 && r.h > 0.0
+        }
+        if e.to_card_rect is .Some(r) {
+            assert rect_finite(r)
+            assert r.w > 0.0 && r.h > 0.0
+        }
+    }
+}
+
+test "extension and realization relations map to triangle arrowheads" {
+    let l = arrow_kinds_layout()
+    assert l.edges.len() == 18u64
+    assert l.edges[0].relation_kind == .Extension
+    assert l.edges[0].arrow_kind == ArrowKind.Triangle
+    assert l.edges[1].relation_kind == .Extension
+    assert l.edges[1].arrow_kind == ArrowKind.Triangle
+    assert l.edges[2].relation_kind == .Realization
+    assert l.edges[2].arrow_kind == ArrowKind.Triangle
+    assert l.edges[3].relation_kind == .Realization
+    assert l.edges[3].arrow_kind == ArrowKind.Triangle
+}
+
+test "aggregation maps to diamond and composition to filled diamond arrowheads" {
+    let l = arrow_kinds_layout()
+    let i: u64 = 4u64
+    while i < 8u64 {
+        assert l.edges[i].relation_kind == .Aggregation
+        assert l.edges[i].arrow_kind == ArrowKind.Diamond
+        i += 1u64
+    }
+    let j: u64 = 8u64
+    while j < 12u64 {
+        assert l.edges[j].relation_kind == .Composition
+        assert l.edges[j].arrow_kind == ArrowKind.FilledDiamond
+        j += 1u64
+    }
+}
+
+test "dependency and association arrowheads follow the documented mapping" {
+    let l = arrow_kinds_layout()
+    assert l.edges[12].relation_kind == .Association
+    assert l.edges[12].arrow_kind == ArrowKind.Open
+    assert l.edges[13].relation_kind == .Association
+    assert l.edges[13].arrow_kind == ArrowKind.Open
+    assert l.edges[14].relation_kind == .Association
+    assert l.edges[14].arrow_kind == ArrowKind.None
+    assert l.edges[15].relation_kind == .Dependency
+    assert l.edges[15].arrow_kind == ArrowKind.Open
+    assert l.edges[16].relation_kind == .Dependency
+    assert l.edges[16].arrow_kind == ArrowKind.Open
+    assert l.edges[17].relation_kind == .Dependency
+    assert l.edges[17].arrow_kind == ArrowKind.Open
+}
+
+test "subset-canonical fixture layouts compartments, aggregation cards and label" provide { std.sys.Host } {
+    let text = std.sys.Fs.read_text("examples/subset-canonical.puml")?
+    let l = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert l.nodes.len() == 2u64
+    assert l.edges.len() == 1u64
+
+    let session_ix = find_node(l, "session")
+    assert session_ix < l.nodes.len()
+    let session = l.nodes[session_ix]
+    assert session.compartments.len() == 3u64
+    assert session.compartments[0].kind == .Name
+    assert session.compartments[0].lines.len() == 1u64
+    assert session.compartments[0].lines[0] == "Session"
+    assert session.compartments[1].kind == .Fields
+    assert session.compartments[1].lines.len() == 2u64
+    assert session.compartments[1].lines[0] == "+id: SessionId"
+    assert session.compartments[1].lines[1] == "+{static} counter: int"
+    assert session.compartments[2].kind == .Methods
+    assert session.compartments[2].lines.len() == 1u64
+    assert session.compartments[2].lines[0] == "+{abstract} expire(): ()"
+
+    let token_ix = find_node(l, "class:auth.internal.Token")
+    assert token_ix < l.nodes.len()
+    let token = l.nodes[token_ix]
+    assert token.compartments.len() == 3u64
+    assert token.compartments[1].lines.len() == 1u64
+    assert token.compartments[1].lines[0] == "~tokenId: str"
+    assert token.compartments[2].lines.len() == 0u64
+    assert token.compartments[2].rect.h == 0.0
+
+    let e = l.edges[0]
+    assert e.relation_kind == .Aggregation
+    assert e.arrow_kind == ArrowKind.Diamond
+    assert e.label_rect.is_some()
+    assert e.from_card_rect.is_some()
+    assert e.to_card_rect.is_some()
+    assert rect_finite(expect_rect(e.label_rect))
+    assert rect_finite(expect_rect(e.from_card_rect))
+    assert rect_finite(expect_rect(e.to_card_rect))
+    assert e.route.len() >= 2u64
+    assert e.route[0] == e.from
+    assert e.route[e.route.len() - 1u64] == e.to
+    for p in e.route {
+        assert std.f64.is_finite(p.x) && std.f64.is_finite(p.y)
+    }
+}
+
+test "determinism covers compartments, routes and edge boxes" provide { std.sys.Host } {
+    let text = std.sys.Fs.read_text("examples/subset-canonical.puml")?
+    let a = auto_layout(fascia.core.plantuml.parse_document(text))
+    let b = auto_layout(fascia.core.plantuml.parse_document(text))
+    assert a.bounds == b.bounds
+    assert a.nodes.len() == b.nodes.len()
+    assert a.edges.len() == b.edges.len()
+    let ni: u64 = 0u64
+    while ni < a.nodes.len() {
+        let an = a.nodes[ni]
+        let bn = b.nodes[ni]
+        assert an.id == bn.id
+        assert an.rect == bn.rect
+        assert an.compartments.len() == 3u64
+        assert an.compartments.len() == bn.compartments.len()
+        let ci: u64 = 0u64
+        while ci < an.compartments.len() {
+            assert an.compartments[ci].kind == bn.compartments[ci].kind
+            assert an.compartments[ci].rect == bn.compartments[ci].rect
+            assert an.compartments[ci].lines.len() == bn.compartments[ci].lines.len()
+            let li: u64 = 0u64
+            while li < an.compartments[ci].lines.len() {
+                assert an.compartments[ci].lines[li] == bn.compartments[ci].lines[li]
+                li += 1u64
+            }
+            ci += 1u64
+        }
+        ni += 1u64
+    }
+    let ei: u64 = 0u64
+    while ei < a.edges.len() {
+        assert a.edges[ei].from == b.edges[ei].from
+        assert a.edges[ei].to == b.edges[ei].to
+        assert a.edges[ei].relation_kind == b.edges[ei].relation_kind
+        assert a.edges[ei].arrow_kind == b.edges[ei].arrow_kind
+        assert a.edges[ei].route.len() == b.edges[ei].route.len()
+        let pi: u64 = 0u64
+        while pi < a.edges[ei].route.len() {
+            assert a.edges[ei].route[pi] == b.edges[ei].route[pi]
+            pi += 1u64
+        }
+        assert opt_rect_eq(a.edges[ei].label_rect, b.edges[ei].label_rect)
+        assert opt_rect_eq(a.edges[ei].from_card_rect, b.edges[ei].from_card_rect)
+        assert opt_rect_eq(a.edges[ei].to_card_rect, b.edges[ei].to_card_rect)
+        ei += 1u64
+    }
+}

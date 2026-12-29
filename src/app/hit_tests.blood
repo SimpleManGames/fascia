@@ -1,0 +1,196 @@
+namespace fascia.app
+
+priv fn hit_fixture_point(x: f64, y: f64) -> fascia.core.layout.Point {
+    fascia.core.layout.Point { x, y }
+}
+
+priv fn hit_fixture_rect(x: f64, y: f64, w: f64, h: f64) -> fascia.core.layout.Rect {
+    fascia.core.layout.Rect { x, y, w, h }
+}
+
+priv fn hit_fixture_node(id: str, x: f64, y: f64, w: f64, h: f64) -> fascia.core.layout.NodeBox {
+    let members: Vec<str> = []
+    fascia.core.layout.NodeBox {
+        id: id.clone(),
+        kind: .Class,
+        name: id.clone(),
+        members,
+        rect: hit_fixture_rect(x, y, w, h),
+    }
+}
+
+priv fn hit_fixture_edge(
+    from_ix: u64,
+    to_ix: u64,
+    fx: f64,
+    fy: f64,
+    tx: f64,
+    ty: f64,
+) -> fascia.core.layout.Edge {
+    fascia.core.layout.Edge {
+        from_ix,
+        to_ix,
+        from: hit_fixture_point(fx, fy),
+        to: hit_fixture_point(tx, ty),
+        arrow: "-->",
+        label: .None,
+        from_card: .None,
+        to_card: .None,
+    }
+}
+
+priv fn hit_fixture_layout(
+    move nodes: Vec<fascia.core.layout.NodeBox>,
+    move edges: Vec<fascia.core.layout.Edge>,
+    w: f64,
+    h: f64,
+) -> fascia.core.layout.Layout {
+    fascia.core.layout.Layout { nodes, edges, bounds: hit_fixture_rect(0.0, 0.0, w, h) }
+}
+
+/// Two nodes left/right with one horizontal connector between their facing borders.
+priv fn hit_fixture_connector_layout() -> fascia.core.layout.Layout {
+    let nodes: Vec<fascia.core.layout.NodeBox> = []
+    nodes.push(hit_fixture_node("a", 0.0, 0.0, 100.0, 60.0))
+    nodes.push(hit_fixture_node("b", 300.0, 0.0, 100.0, 60.0))
+    let edges: Vec<fascia.core.layout.Edge> = []
+    edges.push(hit_fixture_edge(0u64, 1u64, 100.0, 30.0, 300.0, 30.0))
+    hit_fixture_layout(move nodes, move edges, 400.0, 60.0)
+}
+
+test "hit_test_world uses inclusive element bounds" {
+    let nodes: Vec<fascia.core.layout.NodeBox> = []
+    nodes.push(hit_fixture_node("only", 10.0, 20.0, 100.0, 60.0))
+    let edges: Vec<fascia.core.layout.Edge> = []
+    let l = hit_fixture_layout(move nodes, move edges, 120.0, 90.0)
+
+    assert hit_test_world(l, hit_fixture_point(10.0, 20.0)) == HitTarget.Element(0u64)
+    assert hit_test_world(l, hit_fixture_point(110.0, 20.0)) == HitTarget.Element(0u64)
+    assert hit_test_world(l, hit_fixture_point(10.0, 80.0)) == HitTarget.Element(0u64)
+    assert hit_test_world(l, hit_fixture_point(110.0, 80.0)) == HitTarget.Element(0u64)
+    assert hit_test_world(l, hit_fixture_point(50.0, 50.0)) == HitTarget.Element(0u64)
+
+    assert hit_test_world(l, hit_fixture_point(9.9, 50.0)) == HitTarget.None
+    assert hit_test_world(l, hit_fixture_point(110.1, 50.0)) == HitTarget.None
+    assert hit_test_world(l, hit_fixture_point(50.0, 19.9)) == HitTarget.None
+    assert hit_test_world(l, hit_fixture_point(50.0, 80.1)) == HitTarget.None
+}
+
+test "hit_test_world returns the first overlapping element in layout order" {
+    let nodes: Vec<fascia.core.layout.NodeBox> = []
+    nodes.push(hit_fixture_node("first", 0.0, 0.0, 100.0, 100.0))
+    nodes.push(hit_fixture_node("second", 50.0, 50.0, 100.0, 100.0))
+    let edges: Vec<fascia.core.layout.Edge> = []
+    let l = hit_fixture_layout(move nodes, move edges, 150.0, 150.0)
+
+    assert hit_test_world(l, hit_fixture_point(75.0, 75.0)) == HitTarget.Element(0u64)
+    assert hit_test_world(l, hit_fixture_point(50.0, 50.0)) == HitTarget.Element(0u64)
+    assert hit_test_world(l, hit_fixture_point(125.0, 125.0)) == HitTarget.Element(1u64)
+    assert hit_test_world(l, hit_fixture_point(150.0, 150.0)) == HitTarget.Element(1u64)
+    assert hit_test_world(l, hit_fixture_point(151.0, 151.0)) == HitTarget.None
+}
+
+test "hit_test_world hits connectors within tolerance and misses outside" {
+    let l = hit_fixture_connector_layout()
+    assert hit_test_world(l, hit_fixture_point(200.0, 30.0)) == HitTarget.Connector(0u64)
+    assert hit_test_world(l, hit_fixture_point(150.0, 30.0)) == HitTarget.Connector(0u64)
+    assert hit_test_world(l, hit_fixture_point(200.0, 35.9)) == HitTarget.Connector(0u64)
+    assert hit_test_world(l, hit_fixture_point(200.0, 24.1)) == HitTarget.Connector(0u64)
+    assert hit_test_world(l, hit_fixture_point(200.0, 36.1)) == HitTarget.None
+    assert hit_test_world(l, hit_fixture_point(200.0, 23.9)) == HitTarget.None
+
+    // Near a segment endpoint distance is to the endpoint, not the infinite line.
+    let no_nodes: Vec<fascia.core.layout.NodeBox> = []
+    let line_edges: Vec<fascia.core.layout.Edge> = []
+    line_edges.push(hit_fixture_edge(0u64, 0u64, 100.0, 30.0, 300.0, 30.0))
+    let line = hit_fixture_layout(move no_nodes, move line_edges, 400.0, 60.0)
+    assert hit_test_world(line, hit_fixture_point(98.0, 34.0)) == HitTarget.Connector(0u64)
+    assert hit_test_world(line, hit_fixture_point(96.0, 35.0)) == HitTarget.None
+}
+
+test "hit_test_world_at uses the explicit connector tolerance" {
+    let l = hit_fixture_connector_layout()
+    let point = hit_fixture_point(200.0, 44.0)
+    assert hit_test_world_at(l, point, 20.0) == HitTarget.Connector(0u64)
+    assert hit_test_world_at(l, point, 10.0) == HitTarget.None
+    assert hit_test_world_at(l, hit_fixture_point(200.0, 30.0), 0.0) == HitTarget.Connector(0u64)
+    assert hit_test_world_at(l, hit_fixture_point(200.0, 30.1), 0.0) == HitTarget.None
+}
+
+test "element hits take precedence over connectors" {
+    let nodes: Vec<fascia.core.layout.NodeBox> = []
+    nodes.push(hit_fixture_node("left", 0.0, 0.0, 100.0, 60.0))
+    nodes.push(hit_fixture_node("middle", 140.0, 0.0, 60.0, 60.0))
+    nodes.push(hit_fixture_node("right", 240.0, 0.0, 100.0, 60.0))
+    let edges: Vec<fascia.core.layout.Edge> = []
+    edges.push(hit_fixture_edge(0u64, 2u64, 100.0, 30.0, 240.0, 30.0))
+    let l = hit_fixture_layout(move nodes, move edges, 340.0, 60.0)
+
+    assert hit_test_world(l, hit_fixture_point(170.0, 30.0)) == HitTarget.Element(1u64)
+    assert hit_test_world(l, hit_fixture_point(140.0, 30.0)) == HitTarget.Element(1u64)
+    assert hit_test_world(l, hit_fixture_point(200.0, 30.0)) == HitTarget.Element(1u64)
+    assert hit_test_world(l, hit_fixture_point(130.0, 30.0)) == HitTarget.Connector(0u64)
+    assert hit_test_world(l, hit_fixture_point(220.0, 30.0)) == HitTarget.Connector(0u64)
+    assert hit_test_world(l, hit_fixture_point(270.0, 30.0)) == HitTarget.Element(2u64)
+}
+
+test "connector hits return the first matching connector in layout order" {
+    let nodes: Vec<fascia.core.layout.NodeBox> = []
+    let edges: Vec<fascia.core.layout.Edge> = []
+    edges.push(hit_fixture_edge(0u64, 0u64, 100.0, 100.0, 300.0, 100.0))
+    edges.push(hit_fixture_edge(0u64, 0u64, 100.0, 102.0, 300.0, 102.0))
+    edges.push(hit_fixture_edge(0u64, 0u64, 100.0, 110.0, 300.0, 110.0))
+    let l = hit_fixture_layout(move nodes, move edges, 400.0, 200.0)
+
+    assert hit_test_world(l, hit_fixture_point(200.0, 101.0)) == HitTarget.Connector(0u64)
+    assert hit_test_world(l, hit_fixture_point(200.0, 107.0)) == HitTarget.Connector(1u64)
+    assert hit_test_world(l, hit_fixture_point(200.0, 110.0)) == HitTarget.Connector(2u64)
+    assert hit_test_world(l, hit_fixture_point(200.0, 120.0)) == HitTarget.None
+}
+
+test "empty layouts always miss" {
+    let nodes: Vec<fascia.core.layout.NodeBox> = []
+    let edges: Vec<fascia.core.layout.Edge> = []
+    let l = hit_fixture_layout(move nodes, move edges, 0.0, 0.0)
+    let p = hit_fixture_point(0.0, 0.0)
+    assert hit_test_world(l, p) == HitTarget.None
+    assert hit_test_world_at(l, p, 100.0) == HitTarget.None
+    assert hit_test_screen(l, Viewport.identity(), p) == HitTarget.None
+}
+
+test "hit_test_screen transforms the pointer through the viewport" {
+    let l = hit_fixture_connector_layout()
+    let v = Viewport { pan_x: 500.0, pan_y: 300.0, zoom: 2.0 }
+    let center_screen = v.world_to_screen(hit_fixture_point(50.0, 40.0))
+    assert hit_test_screen(l, v, center_screen) == HitTarget.Element(0u64)
+
+    // The same screen point under the identity viewport misses, and an
+    // untransformed world point misses under the panned/zoomed viewport.
+    assert hit_test_screen(l, Viewport.identity(), hit_fixture_point(50.0, 40.0)) == HitTarget.Element(0u64)
+    assert hit_test_screen(l, v, hit_fixture_point(50.0, 40.0)) == HitTarget.None
+}
+
+test "hit_test_screen scales connector tolerance by zoom" {
+    let l = hit_fixture_connector_layout()
+
+    // zoom 2: 6 screen points = 3 world units.
+    let v2 = Viewport { pan_x: 0.0, pan_y: 0.0, zoom: 2.0 }
+    assert hit_test_screen(l, v2, v2.world_to_screen(hit_fixture_point(200.0, 32.0))) == HitTarget.Connector(0u64)
+    assert hit_test_screen(l, v2, v2.world_to_screen(hit_fixture_point(200.0, 34.0))) == HitTarget.None
+
+    // zoom 0.5: 6 screen points = 12 world units.
+    let vh = Viewport { pan_x: 0.0, pan_y: 0.0, zoom: 0.5 }
+    assert hit_test_screen(l, vh, vh.world_to_screen(hit_fixture_point(200.0, 40.0))) == HitTarget.Connector(0u64)
+    assert hit_test_screen(l, vh, vh.world_to_screen(hit_fixture_point(200.0, 43.0))) == HitTarget.None
+}
+
+test "hit_test_screen keeps element precedence over connectors" {
+    let nodes: Vec<fascia.core.layout.NodeBox> = []
+    nodes.push(hit_fixture_node("left", 0.0, 0.0, 100.0, 60.0))
+    nodes.push(hit_fixture_node("middle", 140.0, 0.0, 60.0, 60.0))
+    nodes.push(hit_fixture_node("right", 240.0, 0.0, 100.0, 60.0))
+    let edges: Vec<fascia.core.layout.Edge> = []
+    edges.push(hit_fixture_edge(0u64, 2u64, 100.0, 30.0, 240.0, 30.0))
+    let l = hit_fixture_layout(move nodes, move edges, 340.0, 60.0)
+    assert hit_test_screen(l, Viewport.identity(), hit_fixture_point(170.0, 30.0)) == HitTarget.Element(1u64)
+}

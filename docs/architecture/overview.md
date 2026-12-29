@@ -18,11 +18,11 @@ compile time or capability boundaries justify it (see
 
 | Module | Path | Responsibility |
 |---|---|---|
-| `fascia.core.ir` | `src/core/ir.blood` | Diagram model: elements, members, relations, opaque lines, diagnostics; stable IDs; source line numbers. |
+| `fascia.core.ir` | `src/core/ir.blood` | Diagram model: elements, members, relations, opaque lines, diagnostics with source spans; stable IDs; source line numbers. |
 | `fascia.core.plantuml` | `src/core/plantuml/` | Line-oriented tolerant parser (`parse.blood`) and canonical deterministic emitter (`emit.blood`) for the documented subset. |
 | `fascia.core.layout` | `src/core/layout.blood` | Deterministic layered auto-layout and edge geometry (pure, no UI). |
 | `fascia.core.merge` | (M6) | 3-way per-element merge, conflicts, opaque-line fallback. Pure. |
-| `fascia.core.edit` | (M4) | Semantic edit operations over the model → canonical text. |
+| `fascia.core.edit` | `src/core/edit.blood` | M1 semantic edit operations (rename/add/remove/connect/retype) over the IR → canonical text. See [editing.md](editing.md). |
 | `fascia.core.review` / `fascia.core.sidecars` | (M3/M5) | Comment model, digest, handoff prompt, versioned JSON sidecars, atomic IO. |
 | `fascia.app` | `src/app/` | `pkg/ui` drawing and state: diagram paint (rects, text, connectors), view state, runner update loop. |
 | `fascia.io` | `src/io/` | File watching (`pkg/watch`), reload pipeline, launch args, recent files. |

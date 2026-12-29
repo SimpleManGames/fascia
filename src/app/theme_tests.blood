@@ -1,0 +1,99 @@
+namespace fascia.app
+
+priv fn theme_test_rgb(r: u8, g: u8, b: u8) -> ui.Color {
+    ui.Color.srgb(r, g, b, 1.0)
+}
+
+test "dark theme exposes the documented token values" {
+    let t = Theme.dark()
+    let expected = Theme {
+        bg: theme_test_rgb(14u8, 17u8, 22u8),
+        surface: theme_test_rgb(22u8, 27u8, 34u8),
+        surface_alt: theme_test_rgb(28u8, 34u8, 43u8),
+        border: theme_test_rgb(48u8, 54u8, 61u8),
+        text: theme_test_rgb(230u8, 237u8, 243u8),
+        muted: theme_test_rgb(139u8, 148u8, 158u8),
+        edge: theme_test_rgb(125u8, 133u8, 144u8),
+        accent: theme_test_rgb(88u8, 166u8, 255u8),
+        interface_color: theme_test_rgb(210u8, 168u8, 255u8),
+        enum_color: theme_test_rgb(126u8, 231u8, 135u8),
+        abstract_color: theme_test_rgb(255u8, 166u8, 87u8),
+        hover_bg: theme_test_rgb(31u8, 39u8, 51u8),
+        hover_border: theme_test_rgb(110u8, 118u8, 129u8),
+        selection_bg: theme_test_rgb(31u8, 42u8, 58u8),
+        selection_border: theme_test_rgb(240u8, 246u8, 252u8),
+    }
+    assert t == expected
+    assert Theme.dark() == t
+}
+
+test "dark theme tokens are all pairwise distinct" {
+    let t = Theme.dark()
+    let tokens: Vec<ui.Color> = []
+    tokens.push(t.bg)
+    tokens.push(t.surface)
+    tokens.push(t.surface_alt)
+    tokens.push(t.border)
+    tokens.push(t.text)
+    tokens.push(t.muted)
+    tokens.push(t.edge)
+    tokens.push(t.accent)
+    tokens.push(t.interface_color)
+    tokens.push(t.enum_color)
+    tokens.push(t.abstract_color)
+    tokens.push(t.hover_bg)
+    tokens.push(t.hover_border)
+    tokens.push(t.selection_bg)
+    tokens.push(t.selection_border)
+    assert tokens.len() == 15u64
+
+    let i: u64 = 0u64
+    while i < tokens.len() {
+        let j: u64 = i + 1u64
+        while j < tokens.len() {
+            assert tokens[i] != tokens[j]
+            j += 1u64
+        }
+        i += 1u64
+    }
+}
+
+test "theme kind_border maps every element kind to its documented token" {
+    let t = Theme.dark()
+    assert Theme.kind_border(t, .Class) == t.accent
+    assert Theme.kind_border(t, .Interface) == t.interface_color
+    assert Theme.kind_border(t, .Enum) == t.enum_color
+    assert Theme.kind_border(t, .AbstractClass) == t.abstract_color
+    assert Theme.kind_border(t, .Class) != Theme.kind_border(t, .Interface)
+    assert Theme.kind_border(t, .Interface) != Theme.kind_border(t, .Enum)
+    assert Theme.kind_border(t, .Enum) != Theme.kind_border(t, .AbstractClass)
+    assert Theme.kind_border(t, .Class) != Theme.kind_border(t, .AbstractClass)
+}
+
+test "legacy color helpers and kind_border stay compatible with the dark theme" {
+    let t = Theme.dark()
+    assert color_bg() == t.bg
+    assert color_surface() == t.surface
+    assert color_surface_alt() == t.surface_alt
+    assert color_border() == t.border
+    assert color_text() == t.text
+    assert color_muted() == t.muted
+    assert color_edge() == t.edge
+    assert color_accent() == t.accent
+    assert color_interface() == t.interface_color
+    assert color_enum() == t.enum_color
+    assert color_abstract() == t.abstract_color
+
+    // Free-function compatibility: kind_border(k) matches the theme method.
+    assert kind_border(.Class) == Theme.kind_border(t, .Class)
+    assert kind_border(.Interface) == Theme.kind_border(t, .Interface)
+    assert kind_border(.Enum) == Theme.kind_border(t, .Enum)
+    assert kind_border(.AbstractClass) == Theme.kind_border(t, .AbstractClass)
+
+    // The legacy palette still returns the documented v0 hex values.
+    assert color_bg() == theme_test_rgb(14u8, 17u8, 22u8)
+    assert color_accent() == theme_test_rgb(88u8, 166u8, 255u8)
+    assert color_interface() == theme_test_rgb(210u8, 168u8, 255u8)
+    assert color_enum() == theme_test_rgb(126u8, 231u8, 135u8)
+    assert color_abstract() == theme_test_rgb(255u8, 166u8, 87u8)
+}

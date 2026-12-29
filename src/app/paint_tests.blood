@@ -1,0 +1,406 @@
+namespace fascia.app
+
+// Headless draw capture through the public `ui.engine.Backend` hook: the
+// capture shell records the paint marks, positioned text and canvas strokes
+// that `fascia.app.draw` emits, so visual changes can be asserted without a
+// window.
+
+fn paint_test_abs_f32(x: f32) -> f32 {
+    if x < 0.0 { -x } else { x }
+}
+
+fn paint_test_near_f32(a: f32, b: f32) -> bool {
+    paint_test_abs_f32(a - b) <= 1.0e-3
+}
+
+@derive(Copy)
+struct PaintTestMark {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    fill: ui.Color,
+    border: ui.Color,
+    border_w: f32,
+}
+
+@derive(Copy)
+struct PaintTestText {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    size_pt: f32,
+    red: u8,
+    green: u8,
+    blue: u8,
+}
+
+@derive(Copy)
+struct PaintTestStroke {
+    ctrl: [f32; 4],
+    end_w: [f32; 4],
+    ink: [f32; 4],
+}
+
+@derive(Copy)
+struct PaintTestTri {
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    cx: f32,
+    cy: f32,
+    ink: [f32; 4],
+}
+
+struct PaintTestCapture {
+    presented: u64 = 0u64,
+    marks: Vec<PaintTestMark> = [],
+    texts: Vec<PaintTestText> = [],
+    strokes: Vec<PaintTestStroke> = [],
+    tris: Vec<PaintTestTri> = [],
+}
+
+impl ui.engine.Backend for PaintTestCapture {
+    fn present(
+        mut sh: PaintTestCapture,
+        decl: ui.engine.Decl,
+        _shown: ui.engine.Shown,
+        _out: ui.engine.Projected,
+        _kind: ui.engine.FrameKind,
+    ) {
+        sh.presented = sh.presented + 1u64
+
+        sh.marks.clear()
+        for i in 0..decl.paints.len() {
+            let m = decl.paints[i].mark
+            sh.marks.push(PaintTestMark {
+                x: m.at.x,
+                y: m.at.y,
+                w: m.at.w,
+                h: m.at.h,
+                fill: m.fill,
+                border: m.border_color,
+                border_w: m.border_w,
+            })
+        }
+
+        sh.texts.clear()
+        for i in 0..decl.paint_texts.len() {
+            let t = decl.paint_texts[i]
+            sh.texts.push(PaintTestText {
+                x: t.x,
+                y: t.y,
+                w: t.w,
+                h: t.h,
+                size_pt: t.size_pt,
+                red: t.rgb[0u64],
+                green: t.rgb[1u64],
+                blue: t.rgb[2u64],
+            })
+        }
+
+        sh.strokes.clear()
+        for i in 0..decl.strokes.len() {
+            let s = decl.strokes[i]
+            let ctrl = std.simd.f32x4.to_array(s.ctrl)
+            let end_w = std.simd.f32x4.to_array(s.end_w)
+            let ink16 = std.simd.f16x4.to_array(s.ink)
+            sh.strokes.push(PaintTestStroke {
+                ctrl,
+                end_w,
+                ink: [
+                    ink16[0u64].to_f32(),
+                    ink16[1u64].to_f32(),
+                    ink16[2u64].to_f32(),
+                    ink16[3u64].to_f32(),
+                ],
+            })
+        }
+
+        sh.tris.clear()
+        for i in 0..decl.tris.len() {
+            let t = decl.tris[i].tri
+            let a = std.simd.f32x2.to_array(t.a)
+            let b = std.simd.f32x2.to_array(t.b)
+            let c = std.simd.f32x2.to_array(t.c)
+            let ink16 = std.simd.f16x4.to_array(t.ink_a)
+            sh.tris.push(PaintTestTri {
+                ax: a[0u64],
+                ay: a[1u64],
+                bx: b[0u64],
+                by: b[1u64],
+                cx: c[0u64],
+                cy: c[1u64],
+                ink: [
+                    ink16[0u64].to_f32(),
+                    ink16[1u64].to_f32(),
+                    ink16[2u64].to_f32(),
+                    ink16[3u64].to_f32(),
+                ],
+            })
+        }
+    }
+
+    fn access(mut _sh: PaintTestCapture, _a: ui.engine.Access) {}
+    fn fullscreen(mut _sh: PaintTestCapture) {}
+    fn projects_paint() -> bool { true }
+}
+
+priv fn paint_test_draw(s: AppState, mut v: ui.View<Msg>) {
+    fascia.app.draw(0u64, s, mut v)
+}
+
+priv fn paint_test_state(
+    viewport: Viewport,
+    hover: HitTarget,
+    selection: HitTarget,
+) -> AppState {
+    let diagram = fascia.io.parse_diagram(
+        "@startuml\nclass A as a {\n}\nclass B as b {\n}\na --> b\n@enduml\n",
+    )
+    AppState {
+        path: "paint.puml",
+        diagram,
+        status: "ready",
+        viewport,
+        hover,
+        selection,
+    }
+}
+
+priv fn paint_test_capture(move state: AppState) -> PaintTestCapture {
+    let w = ui.Scene.open<Msg>(64u64, 1120.0, 760.0)
+    let cap = PaintTestCapture {}
+    let _ = w.step_with(state, mut cap, ui.OutlineText {}, paint_test_draw)
+    cap
+}
+
+priv fn paint_test_f32_array_same(a: [f32; 4], b: [f32; 4]) -> bool {
+    let ok = true
+    for i in 0..4u64 {
+        if !paint_test_near_f32(a[i], b[i]) {
+            ok = false
+        }
+    }
+    ok
+}
+
+priv fn paint_test_mark_same(a: PaintTestMark, b: PaintTestMark) -> bool {
+    paint_test_near_f32(a.x, b.x)
+        && paint_test_near_f32(a.y, b.y)
+        && paint_test_near_f32(a.w, b.w)
+        && paint_test_near_f32(a.h, b.h)
+        && a.fill == b.fill
+        && a.border == b.border
+        && paint_test_near_f32(a.border_w, b.border_w)
+}
+
+priv fn paint_test_text_same(a: PaintTestText, b: PaintTestText) -> bool {
+    paint_test_near_f32(a.x, b.x)
+        && paint_test_near_f32(a.y, b.y)
+        && paint_test_near_f32(a.w, b.w)
+        && paint_test_near_f32(a.h, b.h)
+        && paint_test_near_f32(a.size_pt, b.size_pt)
+        && a.red == b.red
+        && a.green == b.green
+        && a.blue == b.blue
+}
+
+priv fn paint_test_stroke_same(a: PaintTestStroke, b: PaintTestStroke) -> bool {
+    paint_test_f32_array_same(a.ctrl, b.ctrl)
+        && paint_test_f32_array_same(a.end_w, b.end_w)
+        && paint_test_f32_array_same(a.ink, b.ink)
+}
+
+priv fn paint_test_tri_same(a: PaintTestTri, b: PaintTestTri) -> bool {
+    paint_test_near_f32(a.ax, b.ax)
+        && paint_test_near_f32(a.ay, b.ay)
+        && paint_test_near_f32(a.bx, b.bx)
+        && paint_test_near_f32(a.by, b.by)
+        && paint_test_near_f32(a.cx, b.cx)
+        && paint_test_near_f32(a.cy, b.cy)
+        && paint_test_f32_array_same(a.ink, b.ink)
+}
+
+priv fn paint_test_same(a: PaintTestCapture, b: PaintTestCapture) -> bool {
+    if a.presented != b.presented || a.marks.len() != b.marks.len()
+        || a.texts.len() != b.texts.len() || a.strokes.len() != b.strokes.len()
+        || a.tris.len() != b.tris.len() {
+        return false
+    }
+    for i in 0..a.marks.len() {
+        if !paint_test_mark_same(a.marks[i], b.marks[i]) { return false }
+    }
+    for i in 0..a.texts.len() {
+        if !paint_test_text_same(a.texts[i], b.texts[i]) { return false }
+    }
+    for i in 0..a.strokes.len() {
+        if !paint_test_stroke_same(a.strokes[i], b.strokes[i]) { return false }
+    }
+    for i in 0..a.tris.len() {
+        if !paint_test_tri_same(a.tris[i], b.tris[i]) { return false }
+    }
+    true
+}
+
+priv fn paint_test_has_theme_token(
+    cap: PaintTestCapture,
+    fill: ui.Color,
+    border: ui.Color,
+) -> bool {
+    let found = false
+    for m in cap.marks {
+        if m.fill == fill || m.border == border {
+            found = true
+        }
+    }
+    found
+}
+
+test "draw steps headlessly with ui.Scene FakeShell and OutlineText" {
+    let state = paint_test_state(
+        Viewport.identity(),
+        HitTarget.None,
+        HitTarget.None,
+    )
+    let w = ui.Scene.open<Msg>(64u64, 1120.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, paint_test_draw)
+    assert sh.presented == 1u64
+    assert sh.quads > 0u64
+    assert sh.runs > 0u64
+    assert sh.strokes > 0u64
+}
+
+test "draw paints node cards from the dark theme palette" {
+    let cap = paint_test_capture(paint_test_state(
+        Viewport.identity(),
+        HitTarget.None,
+        HitTarget.None,
+    ))
+    assert cap.presented == 1u64
+    assert cap.marks.len() >= 2u64
+    assert cap.texts.len() >= 2u64
+    let theme = Theme.dark()
+    let found_card = false
+    for m in cap.marks {
+        if m.fill == theme.surface && m.border == Theme.kind_border(theme, .Class) {
+            found_card = true
+        }
+    }
+    assert found_card
+}
+
+test "draw applies viewport pan to node card positions" {
+    let base = paint_test_capture(paint_test_state(
+        Viewport.identity(),
+        HitTarget.None,
+        HitTarget.None,
+    ))
+    let panned = paint_test_capture(paint_test_state(
+        Viewport { pan_x: 37.0, pan_y: -19.0, zoom: 1.0 },
+        HitTarget.None,
+        HitTarget.None,
+    ))
+    assert panned.presented == 1u64
+    assert panned.marks.len() == base.marks.len()
+    assert panned.marks.len() > 0u64
+    for i in 0..base.marks.len() {
+        assert paint_test_near_f32(panned.marks[i].x, base.marks[i].x + 37.0)
+        assert paint_test_near_f32(panned.marks[i].y, base.marks[i].y - 19.0)
+        assert paint_test_near_f32(panned.marks[i].w, base.marks[i].w)
+        assert paint_test_near_f32(panned.marks[i].h, base.marks[i].h)
+    }
+    assert panned.texts.len() == base.texts.len()
+    assert panned.texts.len() > 0u64
+    for i in 0..base.texts.len() {
+        assert paint_test_near_f32(panned.texts[i].x, base.texts[i].x + 37.0)
+        assert paint_test_near_f32(panned.texts[i].y, base.texts[i].y - 19.0)
+    }
+}
+
+test "draw applies viewport zoom to node card sizes" {
+    let base = paint_test_capture(paint_test_state(
+        Viewport.identity(),
+        HitTarget.None,
+        HitTarget.None,
+    ))
+    let zoomed = paint_test_capture(paint_test_state(
+        Viewport { pan_x: 0.0, pan_y: 0.0, zoom: 2.0 },
+        HitTarget.None,
+        HitTarget.None,
+    ))
+    assert zoomed.marks.len() == base.marks.len()
+    assert zoomed.marks.len() > 0u64
+    for i in 0..base.marks.len() {
+        assert paint_test_near_f32(zoomed.marks[i].w, base.marks[i].w * 2.0)
+        assert paint_test_near_f32(zoomed.marks[i].h, base.marks[i].h * 2.0)
+        let pad = DIAGRAM_PAD.to_f32()
+        assert paint_test_near_f32(zoomed.marks[i].x, pad + (base.marks[i].x - pad) * 2.0)
+        assert paint_test_near_f32(zoomed.marks[i].y, pad + (base.marks[i].y - pad) * 2.0)
+    }
+}
+
+test "draw reflects hover and selection state with theme tokens" {
+    let theme = Theme.dark()
+    let base = paint_test_capture(paint_test_state(
+        Viewport.identity(),
+        HitTarget.None,
+        HitTarget.None,
+    ))
+    let hovered = paint_test_capture(paint_test_state(
+        Viewport.identity(),
+        HitTarget.Element(0u64),
+        HitTarget.None,
+    ))
+    let hovered1 = paint_test_capture(paint_test_state(
+        Viewport.identity(),
+        HitTarget.Element(1u64),
+        HitTarget.None,
+    ))
+    let selected = paint_test_capture(paint_test_state(
+        Viewport.identity(),
+        HitTarget.None,
+        HitTarget.Element(0u64),
+    ))
+    let selected1 = paint_test_capture(paint_test_state(
+        Viewport.identity(),
+        HitTarget.None,
+        HitTarget.Element(1u64),
+    ))
+
+    assert !paint_test_same(base, hovered)
+    assert !paint_test_same(base, hovered1)
+    assert !paint_test_same(hovered, hovered1)
+    assert !paint_test_same(base, selected)
+    assert !paint_test_same(base, selected1)
+    assert !paint_test_same(selected, selected1)
+    assert !paint_test_same(hovered, selected)
+
+    assert paint_test_has_theme_token(hovered, theme.hover_bg, theme.hover_border)
+    assert paint_test_has_theme_token(selected, theme.selection_bg, theme.selection_border)
+}
+
+test "draw reflects connector hover and selection state" {
+    let base = paint_test_capture(paint_test_state(
+        Viewport.identity(),
+        HitTarget.None,
+        HitTarget.None,
+    ))
+    let hovered = paint_test_capture(paint_test_state(
+        Viewport.identity(),
+        HitTarget.Connector(0u64),
+        HitTarget.None,
+    ))
+    let selected = paint_test_capture(paint_test_state(
+        Viewport.identity(),
+        HitTarget.None,
+        HitTarget.Connector(0u64),
+    ))
+
+    assert !paint_test_same(base, hovered)
+    assert !paint_test_same(base, selected)
+    assert !paint_test_same(hovered, selected)
+}

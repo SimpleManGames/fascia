@@ -1,0 +1,253 @@
+namespace fascia.app
+
+priv fn state_test_diagram() -> fascia.io.Diagram {
+    fascia.io.parse_diagram(
+        "@startuml\nclass A as a {\n}\nclass B as b {\n}\na --> b\n@enduml\n",
+    )
+}
+
+priv fn state_test_new() -> AppState {
+    AppState {
+        path: "diagram.puml",
+        diagram: state_test_diagram(),
+        status: "ready",
+    }
+}
+
+priv fn state_test_apply(mut s: AppState, msg: Msg) -> ui.Cmds<Msg> {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, msg, mut cmds)
+    cmds
+}
+
+fn state_test_abs(x: f64) -> f64 {
+    if x < 0.0 { -x } else { x }
+}
+
+fn state_test_near(a: f64, b: f64) -> bool {
+    state_test_abs(a - b) <= 1.0e-6
+}
+
+fn state_test_point_near(a: fascia.core.layout.Point, b: fascia.core.layout.Point) -> bool {
+    state_test_near(a.x, b.x) && state_test_near(a.y, b.y)
+}
+
+fn state_test_viewport_near(a: Viewport, b: Viewport) -> bool {
+    state_test_near(a.pan_x, b.pan_x)
+        && state_test_near(a.pan_y, b.pan_y)
+        && state_test_near(a.zoom, b.zoom)
+}
+
+priv fn state_test_node_center(s: AppState, ix: u64) -> fascia.core.layout.Point {
+    let r = s.diagram.layout.nodes[ix].rect
+    fascia.core.layout.Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }
+}
+
+priv fn state_test_edge_midpoint(s: AppState, ix: u64) -> fascia.core.layout.Point {
+    let e = s.diagram.layout.edges[ix]
+    fascia.core.layout.Point {
+        x: (e.from.x + e.to.x) / 2.0,
+        y: (e.from.y + e.to.y) / 2.0,
+    }
+}
+
+test "state defaults to identity view state and Poll is a no-op" {
+    let s = state_test_new()
+    assert s.viewport == Viewport.identity()
+    assert s.hover == HitTarget.None
+    assert s.selection == HitTarget.None
+
+    s.viewport = Viewport { pan_x: 12.0, pan_y: -7.0, zoom: 1.5 }
+    s.hover = HitTarget.Element(0u64)
+    s.selection = HitTarget.Connector(0u64)
+    let cmds = state_test_apply(mut s, Msg.Poll)
+    assert cmds.is_empty()
+    assert state_test_viewport_near(s.viewport, Viewport { pan_x: 12.0, pan_y: -7.0, zoom: 1.5 })
+    assert s.hover == HitTarget.Element(0u64)
+    assert s.selection == HitTarget.Connector(0u64)
+}
+
+test "Quit requests the runner to exit" {
+    let s = state_test_new()
+    let cmds = state_test_apply(mut s, Msg.Quit)
+    assert cmds.len() == 1u64
+    let popped = cmds.pop()
+    match move popped {
+        .Some(effect) => match move effect {
+            .Quit => {}
+            _ => assert false
+        },
+        .None => assert false,
+    }
+    assert s.viewport == Viewport.identity()
+    assert s.hover == HitTarget.None
+    assert s.selection == HitTarget.None
+}
+
+test "PointerMove updates hover and PointerLeave clears it" {
+    let s = state_test_new()
+    let c0 = state_test_node_center(s, 0u64)
+    let c1 = state_test_node_center(s, 1u64)
+    let bounds = s.diagram.layout.bounds
+    let outside = fascia.core.layout.Point {
+        x: bounds.w + 250.0,
+        y: bounds.h + 250.0,
+    }
+
+    let cmds = state_test_apply(mut s, Msg.PointerMove { x: c0.x, y: c0.y })
+    assert cmds.is_empty()
+    assert s.hover == HitTarget.Element(0u64)
+    assert s.selection == HitTarget.None
+
+    let cmds1 = state_test_apply(mut s, Msg.PointerMove { x: c1.x, y: c1.y })
+    assert cmds1.is_empty()
+    assert s.hover == HitTarget.Element(1u64)
+
+    let cmds2 = state_test_apply(mut s, Msg.PointerMove { x: outside.x, y: outside.y })
+    assert cmds2.is_empty()
+    assert s.hover == HitTarget.None
+
+    let cmds3 = state_test_apply(mut s, Msg.PointerMove { x: c0.x, y: c0.y })
+    assert cmds3.is_empty()
+    assert s.hover == HitTarget.Element(0u64)
+
+    let cmds4 = state_test_apply(mut s, Msg.PointerLeave)
+    assert cmds4.is_empty()
+    assert s.hover == HitTarget.None
+}
+
+test "PointerClick updates selection and ClearSelection clears only selection" {
+    let s = state_test_new()
+    let c0 = state_test_node_center(s, 0u64)
+    let c1 = state_test_node_center(s, 1u64)
+    let bounds = s.diagram.layout.bounds
+    let outside = fascia.core.layout.Point {
+        x: bounds.w + 250.0,
+        y: bounds.h + 250.0,
+    }
+    let edge_mid = state_test_edge_midpoint(s, 0u64)
+
+    let cmds = state_test_apply(mut s, Msg.PointerClick { x: c0.x, y: c0.y })
+    assert cmds.is_empty()
+    assert s.selection == HitTarget.Element(0u64)
+
+    let cmds1 = state_test_apply(mut s, Msg.PointerClick { x: c1.x, y: c1.y })
+    assert cmds1.is_empty()
+    assert s.selection == HitTarget.Element(1u64)
+
+    let cmds2 = state_test_apply(mut s, Msg.PointerClick { x: outside.x, y: outside.y })
+    assert cmds2.is_empty()
+    assert s.selection == HitTarget.None
+
+    let cmds3 = state_test_apply(mut s, Msg.PointerClick { x: edge_mid.x, y: edge_mid.y })
+    assert cmds3.is_empty()
+    assert s.selection == HitTarget.Connector(0u64)
+
+    let cmds4 = state_test_apply(mut s, Msg.PointerMove { x: c1.x, y: c1.y })
+    assert cmds4.is_empty()
+    assert s.hover == HitTarget.Element(1u64)
+
+    let cmds5 = state_test_apply(mut s, Msg.ClearSelection)
+    assert cmds5.is_empty()
+    assert s.selection == HitTarget.None
+    assert s.hover == HitTarget.Element(1u64)
+}
+
+test "Pan updates the viewport and pointer hits follow the panned viewport" {
+    let s = state_test_new()
+    let cmds = state_test_apply(mut s, Msg.Pan { dx: 300.0, dy: 200.0 })
+    assert cmds.is_empty()
+    let expected = Viewport.identity().pan_by(300.0, 200.0)
+    assert state_test_viewport_near(s.viewport, expected)
+
+    // The unpanned world center no longer lands on node 0 in screen space.
+    let c0 = state_test_node_center(s, 0u64)
+    let cmds1 = state_test_apply(mut s, Msg.PointerMove { x: c0.x, y: c0.y })
+    assert cmds1.is_empty()
+    assert s.hover == HitTarget.None
+
+    // The transformed screen point for the same world point does hit node 0.
+    let screen_pt = s.viewport.world_to_screen(c0)
+    let cmds2 = state_test_apply(mut s, Msg.PointerMove { x: screen_pt.x, y: screen_pt.y })
+    assert cmds2.is_empty()
+    assert s.hover == HitTarget.Element(0u64)
+
+    let cmds3 = state_test_apply(mut s, Msg.Pan { dx: 25.0, dy: -10.0 })
+    assert cmds3.is_empty()
+    let expected2 = expected.pan_by(25.0, -10.0)
+    assert state_test_viewport_near(s.viewport, expected2)
+}
+
+test "Zoom updates the viewport around the anchor and clamps zoom" {
+    let s = state_test_new()
+    let anchor = fascia.core.layout.Point { x: 260.0, y: 140.0 }
+    let cmds = state_test_apply(mut s, Msg.Zoom { x: anchor.x, y: anchor.y, factor: 2.0 })
+    assert cmds.is_empty()
+    let expected = Viewport.identity().zoom_at(anchor, 2.0)
+    assert state_test_viewport_near(s.viewport, expected)
+    assert state_test_point_near(s.viewport.world_to_screen(anchor), anchor)
+
+    let cmds1 = state_test_apply(mut s, Msg.Zoom { x: anchor.x, y: anchor.y, factor: 100.0 })
+    assert cmds1.is_empty()
+    assert s.viewport.zoom == MAX_ZOOM
+    assert state_test_point_near(s.viewport.world_to_screen(anchor), anchor)
+
+    let cmds2 = state_test_apply(mut s, Msg.Zoom { x: anchor.x, y: anchor.y, factor: 0.0001 })
+    assert cmds2.is_empty()
+    assert s.viewport.zoom == MIN_ZOOM
+    assert state_test_point_near(s.viewport.world_to_screen(anchor), anchor)
+}
+
+test "viewport messages preserve hover and selection state" {
+    let s = state_test_new()
+    let c0 = state_test_node_center(s, 0u64)
+    let cmds = state_test_apply(mut s, Msg.PointerClick { x: c0.x, y: c0.y })
+    assert cmds.is_empty()
+    assert s.selection == HitTarget.Element(0u64)
+    let cmds1 = state_test_apply(mut s, Msg.PointerMove { x: c0.x, y: c0.y })
+    assert cmds1.is_empty()
+    assert s.hover == HitTarget.Element(0u64)
+
+    let cmds2 = state_test_apply(mut s, Msg.Pan { dx: 20.0, dy: 10.0 })
+    assert cmds2.is_empty()
+    assert s.hover == HitTarget.Element(0u64)
+    assert s.selection == HitTarget.Element(0u64)
+
+    let cmds3 = state_test_apply(mut s, Msg.Zoom { x: c0.x, y: c0.y, factor: 1.5 })
+    assert cmds3.is_empty()
+    assert s.hover == HitTarget.Element(0u64)
+    assert s.selection == HitTarget.Element(0u64)
+
+    let cmds4 = state_test_apply(mut s, Msg.FitView { width: 800.0, height: 600.0 })
+    assert cmds4.is_empty()
+    assert s.hover == HitTarget.Element(0u64)
+    assert s.selection == HitTarget.Element(0u64)
+
+    let cmds5 = state_test_apply(mut s, Msg.ClearSelection)
+    assert cmds5.is_empty()
+    assert s.hover == HitTarget.Element(0u64)
+    assert s.selection == HitTarget.None
+}
+
+test "FitView fits the layout bounds into the requested view size" {
+    let s = state_test_new()
+    let width = 900.0
+    let height = 650.0
+    let cmds = state_test_apply(mut s, Msg.FitView { width, height })
+    assert cmds.is_empty()
+    let view_rect = fascia.core.layout.Rect { x: 0.0, y: 0.0, w: width, h: height }
+    let expected = Viewport.fit(s.diagram.layout.bounds, view_rect, DIAGRAM_PAD)
+    assert state_test_viewport_near(s.viewport, expected)
+    assert s.viewport.zoom >= MIN_ZOOM && s.viewport.zoom <= MAX_ZOOM
+
+    let bounds = s.diagram.layout.bounds
+    let center = fascia.core.layout.Point {
+        x: bounds.x + bounds.w / 2.0,
+        y: bounds.y + bounds.h / 2.0,
+    }
+    let screen_center = s.viewport.world_to_screen(center)
+    assert state_test_point_near(
+        screen_center,
+        fascia.core.layout.Point { x: width / 2.0, y: height / 2.0 },
+    )
+}

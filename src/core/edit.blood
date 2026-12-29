@@ -28,8 +28,564 @@ pub fn apply_edit(
     doc: fascia.core.ir.Document,
     op: EditOp,
 ) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
-    let _ = op
-    .Ok(doc.clone())
+    match op {
+        EditOp.Rename { target, new_name } => do_rename(doc, target, new_name),
+        EditOp.AddElement { kind, name, alias, stereotypes, members, package } => {
+            do_add(doc, kind, name, alias, stereotypes, members, package)
+        }
+        EditOp.RemoveElement { target } => do_remove(doc, target),
+        EditOp.Connect { left, right, kind, left_card, right_card, label } => {
+            do_connect(doc, left, right, kind, left_card, right_card, label)
+        }
+        EditOp.Retype { target, new_kind } => do_retype(doc, target, new_kind),
+    }
+}
+
+fn zero_span() -> fascia.core.ir.Span {
+    fascia.core.ir.Span { start_line: 0u32, start_col: 0u32, end_line: 0u32, end_col: 0u32 }
+}
+
+fn line_span(line: u32) -> fascia.core.ir.Span {
+    fascia.core.ir.Span { start_line: line, start_col: 1u32, end_line: line, end_col: 1u32 }
+}
+
+fn error_result(
+    line: u32,
+    span: fascia.core.ir.Span,
+    message: str,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    let diags: Vec<fascia.core.ir.Diagnostic> = []
+    diags.push(fascia.core.ir.Diagnostic {
+        line,
+        span,
+        severity: .Error,
+        message: message.clone(),
+    })
+    .Err(diags)
+}
+
+fn has_whitespace(s: str) -> bool {
+    s.contains(" ") || s.contains("\t") || s.contains("\n") || s.contains("\r")
+}
+
+fn is_valid_header_name(s: str) -> bool {
+    if s.len() == 0u64 {
+        return false
+    }
+    if has_whitespace(s) {
+        return false
+    }
+    if s.contains("\"") || s.contains("{") || s.contains("}") || s.contains(":") {
+        return false
+    }
+    if s.contains("<<") || s.contains(">>") {
+        return false
+    }
+    if s.starts_with("'") || s.starts_with("@") {
+        return false
+    }
+    true
+}
+
+fn is_valid_endpoint(s: str) -> bool {
+    if s.len() == 0u64 {
+        return false
+    }
+    if has_whitespace(s) {
+        return false
+    }
+    if s.contains("\"") || s.contains("{") || s.contains("}") || s.contains(":") {
+        return false
+    }
+    if s.starts_with("'") || s.starts_with("@") {
+        return false
+    }
+    true
+}
+
+fn is_valid_stereotype(s: str) -> bool {
+    if s.len() == 0u64 {
+        return false
+    }
+    if has_whitespace(s) {
+        return false
+    }
+    if s.contains("<") || s.contains(">") {
+        return false
+    }
+    true
+}
+
+fn is_valid_member(m: fascia.core.ir.Member) -> bool {
+    let text = m.text
+    if text.len() == 0u64 {
+        return false
+    }
+    if text != text.trim() {
+        return false
+    }
+    if text.contains("\n") || text.contains("\r") {
+        return false
+    }
+    text != "}"
+}
+
+fn is_valid_cardinality(c: str) -> bool {
+    if c.len() == 0u64 {
+        return false
+    }
+    if has_whitespace(c) {
+        return false
+    }
+    !c.contains("\"")
+}
+
+fn is_valid_label(l: str) -> bool {
+    if l.len() == 0u64 {
+        return false
+    }
+    if l != l.trim() {
+        return false
+    }
+    if l.contains("{") || l.contains("}") {
+        return false
+    }
+    !l.contains("\n") && !l.contains("\r")
+}
+
+fn element_by_index(doc: fascia.core.ir.Document, ix: u64) -> fascia.core.ir.Element {
+    let els = fascia.core.ir.Document.elements(doc)
+    els[ix].clone()
+}
+
+fn package_by_index(doc: fascia.core.ir.Document, ix: u64) -> fascia.core.ir.Package {
+    let pkgs = fascia.core.ir.Document.packages(doc)
+    pkgs[ix].clone()
+}
+
+fn has_collision(
+    doc: fascia.core.ir.Document,
+    exclude_element_ix: Option<u64>,
+    new_id: str,
+    compare_qualified: str,
+) -> bool {
+    let el_ix: u64 = 0u64
+    for e in fascia.core.ir.Document.elements(doc) {
+        let skip = match exclude_element_ix {
+            .Some(x) => x == el_ix,
+            .None => false,
+        }
+        if !skip && (e.id == new_id || e.qualified_name == compare_qualified) {
+            return true
+        }
+        el_ix += 1u64
+    }
+    for p in fascia.core.ir.Document.packages(doc) {
+        if p.id == new_id || p.qualified_name == compare_qualified {
+            return true
+        }
+    }
+    false
+}
+
+struct RefRewrite {
+    old_name: str,
+    old_qualified: str,
+    new_name: str,
+    new_qualified: str,
+}
+
+fn rewrite_ref(value: str, names: RefRewrite) -> str {
+    if value == names.old_name {
+        names.new_name.clone()
+    } else if value == names.old_qualified {
+        names.new_qualified.clone()
+    } else {
+        value.clone()
+    }
+}
+
+struct TargetRefs {
+    name: str,
+    id: str,
+    qualified_name: str,
+}
+
+fn matches_target(value: str, refs: TargetRefs) -> bool {
+    value == refs.name || value == refs.id || value == refs.qualified_name
+}
+
+fn canonical_arrow(kind: fascia.core.ir.RelationKind) -> str {
+    match kind {
+        .Association => "-->",
+        .Dependency => "..>",
+        .Aggregation => "o--",
+        .Composition => "*--",
+        .Extension => "<|--",
+        .Realization => "<|..",
+    }
+}
+
+fn resolve_element_index(
+    doc: fascia.core.ir.Document,
+    target: str,
+) -> Option<u64> {
+    fascia.core.ir.Document.find_element_index(doc, target)
+}
+
+fn do_rename(
+    doc: fascia.core.ir.Document,
+    target: str,
+    new_name: str,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    let target_ix = match resolve_element_index(doc, target) {
+        .Some(ix) => ix,
+        .None => return error_result(0u32, zero_span(), "unknown element '${target}'"),
+    }
+    let target_el = element_by_index(doc, target_ix)
+    if !is_valid_header_name(new_name) {
+        return error_result(
+            target_el.line,
+            line_span(target_el.line),
+            "invalid element name '${new_name}'",
+        )
+    }
+
+    let new_qualified = if target_el.package_path.len() == 0u64 {
+        new_name.clone()
+    } else {
+        let q = ""
+        let i: u64 = 0u64
+        while i < target_el.package_path.len() {
+            q.push(target_el.package_path[i])
+            q.push(".")
+            i += 1u64
+        }
+        q.push(new_name)
+        q
+    }
+    let new_id = fascia.core.ir.element_id(target_el.kind, new_qualified, fascia.core.ir.clone_opt_str(target_el.alias))
+    if has_collision(doc, .Some(target_ix), new_id, new_qualified) {
+        return error_result(
+            target_el.line,
+            line_span(target_el.line),
+            "name '${new_name}' is already in use",
+        )
+    }
+
+    let old_name = target_el.name.clone()
+    let old_qualified = target_el.qualified_name.clone()
+    let updated_el = fascia.core.ir.Element {
+        kind: target_el.kind,
+        name: new_name.clone(),
+        alias: fascia.core.ir.clone_opt_str(target_el.alias),
+        stereotypes: fascia.core.ir.clone_strs(target_el.stereotypes),
+        package_path: fascia.core.ir.clone_strs(target_el.package_path),
+        qualified_name: new_qualified.clone(),
+        id: new_id.clone(),
+        members: fascia.core.ir.clone_members(target_el.members),
+        line: target_el.line,
+    }
+    let names = RefRewrite {
+        old_name: old_name,
+        old_qualified: old_qualified,
+        new_name: new_name.clone(),
+        new_qualified: new_qualified,
+    }
+
+    let next = doc.clone()
+    let new_items: Vec<fascia.core.ir.Item> = []
+    let el_ix: u64 = 0u64
+    for item in doc.items {
+        match item.clone() {
+            .Element(e) => {
+                if el_ix == target_ix {
+                    new_items.push(fascia.core.ir.Item.Element(fascia.core.ir.clone_element(updated_el)))
+                } else {
+                    new_items.push(fascia.core.ir.Item.Element(e))
+                }
+                el_ix += 1u64
+            }
+            .Relation(r) => {
+                let nl = rewrite_ref(r.left, names)
+                let nr = rewrite_ref(r.right, names)
+                let mut_r = r
+                mut_r.left = nl
+                mut_r.right = nr
+                new_items.push(fascia.core.ir.Item.Relation(mut_r))
+            }
+            .Note(n) => {
+                let nt = rewrite_ref(n.target, names)
+                let mut_n = n
+                mut_n.target = nt
+                new_items.push(fascia.core.ir.Item.Note(mut_n))
+            }
+            .PackageStart(p) => new_items.push(fascia.core.ir.Item.PackageStart(p)),
+            .PackageEnd(line) => new_items.push(fascia.core.ir.Item.PackageEnd(line)),
+            .Raw(raw) => new_items.push(fascia.core.ir.Item.Raw(raw)),
+        }
+    }
+    next.items = new_items
+    .Ok(next)
+}
+
+fn do_remove(
+    doc: fascia.core.ir.Document,
+    target: str,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    let target_ix = match resolve_element_index(doc, target) {
+        .Some(ix) => ix,
+        .None => return error_result(0u32, zero_span(), "unknown element '${target}'"),
+    }
+    let target_el = element_by_index(doc, target_ix)
+    let target_refs = TargetRefs {
+        name: target_el.name.clone(),
+        id: target_el.id.clone(),
+        qualified_name: target_el.qualified_name.clone(),
+    }
+
+    let next = doc.clone()
+    let new_items: Vec<fascia.core.ir.Item> = []
+    let el_ix: u64 = 0u64
+    for item in doc.items {
+        match item.clone() {
+            .Element(e) => {
+                if el_ix != target_ix {
+                    new_items.push(fascia.core.ir.Item.Element(e))
+                }
+                el_ix += 1u64
+            }
+            .Relation(r) => {
+                let drops = matches_target(r.left, target_refs)
+                    || matches_target(r.right, target_refs)
+                if !drops {
+                    new_items.push(fascia.core.ir.Item.Relation(r))
+                }
+            }
+            .Note(n) => {
+                if !matches_target(n.target, target_refs) {
+                    new_items.push(fascia.core.ir.Item.Note(n))
+                }
+            }
+            .PackageStart(p) => new_items.push(fascia.core.ir.Item.PackageStart(p)),
+            .PackageEnd(line) => new_items.push(fascia.core.ir.Item.PackageEnd(line)),
+            .Raw(raw) => new_items.push(fascia.core.ir.Item.Raw(raw)),
+        }
+    }
+    next.items = new_items
+    .Ok(next)
+}
+
+fn package_end_insert_index(doc: fascia.core.ir.Document, pkg_ix: u64) -> u64 {
+    let seen_starts: u64 = 0u64
+    let in_target = false
+    let depth: u64 = 0u64
+    let found = false
+    let result: u64 = 0u64
+    let i: u64 = 0u64
+    for item in doc.items {
+        if !found {
+            match item {
+                .PackageStart(_) => {
+                    if !in_target && seen_starts == pkg_ix {
+                        in_target = true
+                        depth = 1u64
+                    } else if in_target {
+                        depth += 1u64
+                    }
+                    seen_starts += 1u64
+                }
+                .PackageEnd(_) => {
+                    if in_target {
+                        depth -= 1u64
+                        if depth == 0u64 {
+                            result = i
+                            found = true
+                            in_target = false
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1u64
+    }
+    result
+}
+
+fn do_add(
+    doc: fascia.core.ir.Document,
+    kind: fascia.core.ir.ElementKind,
+    name: str,
+    alias: Option<str>,
+    stereotypes: Vec<str>,
+    members: Vec<fascia.core.ir.Member>,
+    package: Option<str>,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    if !is_valid_header_name(name) {
+        return error_result(0u32, zero_span(), "invalid element name '${name}'")
+    }
+    if alias is .Some(a) {
+        if !is_valid_header_name(a) {
+            return error_result(0u32, zero_span(), "invalid alias '${a}'")
+        }
+    }
+    for s in stereotypes {
+        if !is_valid_stereotype(s) {
+            return error_result(0u32, zero_span(), "invalid stereotype '${s}'")
+        }
+    }
+    for m in members {
+        if !is_valid_member(m) {
+            return error_result(0u32, zero_span(), "invalid member '${m.text}'")
+        }
+    }
+
+    let next = doc.clone()
+    let package_path: Vec<str> = []
+    let qualified_name = name.clone()
+    let insert_ix: u64 = 0u64
+    let in_package = false
+    if package is .Some(pkg_ref) {
+        let pkg_ix = match fascia.core.ir.Document.find_package_index(doc, pkg_ref) {
+            .Some(ix) => ix,
+            .None => return error_result(0u32, zero_span(), "unknown package '${pkg_ref}'"),
+        }
+        let target_pkg = package_by_index(doc, pkg_ix)
+        for segment in target_pkg.qualified_name.split(".") {
+            package_path.push(segment.clone())
+        }
+        qualified_name = "${target_pkg.qualified_name}.${name}"
+        insert_ix = package_end_insert_index(doc, pkg_ix)
+        in_package = true
+    }
+
+    let new_id = fascia.core.ir.element_id(kind, qualified_name, fascia.core.ir.clone_opt_str(alias))
+    if has_collision(doc, .None, new_id, qualified_name) {
+        return error_result(0u32, zero_span(), "name '${name}' is already in use")
+    }
+
+    let element = fascia.core.ir.Element {
+        kind,
+        name: name.clone(),
+        alias: fascia.core.ir.clone_opt_str(alias),
+        stereotypes: fascia.core.ir.clone_strs(stereotypes),
+        package_path: fascia.core.ir.clone_strs(package_path),
+        qualified_name: qualified_name.clone(),
+        id: new_id.clone(),
+        members: fascia.core.ir.clone_members(members),
+        line: 0u32,
+    }
+
+    if in_package {
+        let new_items: Vec<fascia.core.ir.Item> = []
+        let j: u64 = 0u64
+        for item in doc.items {
+            if j == insert_ix {
+                new_items.push(fascia.core.ir.Item.Element(fascia.core.ir.clone_element(element)))
+            }
+            new_items.push(item.clone())
+            j += 1u64
+        }
+        next.items = new_items
+    } else {
+        next.items.push(fascia.core.ir.Item.Element(element))
+    }
+    .Ok(next)
+}
+
+fn do_connect(
+    doc: fascia.core.ir.Document,
+    left: str,
+    right: str,
+    kind: fascia.core.ir.RelationKind,
+    left_card: Option<str>,
+    right_card: Option<str>,
+    label: Option<str>,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    if !is_valid_endpoint(left) {
+        return error_result(0u32, zero_span(), "invalid endpoint '${left}'")
+    }
+    if resolve_element_index(doc, left) is .None {
+        return error_result(0u32, zero_span(), "unknown element '${left}'")
+    }
+    if !is_valid_endpoint(right) {
+        return error_result(0u32, zero_span(), "invalid endpoint '${right}'")
+    }
+    if resolve_element_index(doc, right) is .None {
+        return error_result(0u32, zero_span(), "unknown element '${right}'")
+    }
+    if left_card is .Some(c) {
+        if !is_valid_cardinality(c) {
+            return error_result(0u32, zero_span(), "invalid cardinality '${c}'")
+        }
+    }
+    if right_card is .Some(c) {
+        if !is_valid_cardinality(c) {
+            return error_result(0u32, zero_span(), "invalid cardinality '${c}'")
+        }
+    }
+    if label is .Some(l) {
+        if !is_valid_label(l) {
+            return error_result(0u32, zero_span(), "invalid label '${l}'")
+        }
+    }
+
+    let rel = fascia.core.ir.Relation {
+        left: left.clone(),
+        left_card: fascia.core.ir.clone_opt_str(left_card),
+        arrow: canonical_arrow(kind),
+        kind,
+        right_card: fascia.core.ir.clone_opt_str(right_card),
+        right: right.clone(),
+        label: fascia.core.ir.clone_opt_str(label),
+        line: 0u32,
+    }
+    let next = doc.clone()
+    next.items.push(fascia.core.ir.Item.Relation(rel))
+    .Ok(next)
+}
+
+fn do_retype(
+    doc: fascia.core.ir.Document,
+    target: str,
+    new_kind: fascia.core.ir.ElementKind,
+) -> Result<fascia.core.ir.Document, Vec<fascia.core.ir.Diagnostic>> {
+    let target_ix = match resolve_element_index(doc, target) {
+        .Some(ix) => ix,
+        .None => return error_result(0u32, zero_span(), "unknown element '${target}'"),
+    }
+    let target_el = element_by_index(doc, target_ix)
+    let new_id = fascia.core.ir.element_id(new_kind, target_el.qualified_name, fascia.core.ir.clone_opt_str(target_el.alias))
+    if has_collision(doc, .Some(target_ix), new_id, new_id) {
+        return error_result(
+            target_el.line,
+            line_span(target_el.line),
+            "name '${target_el.name}' is already in use",
+        )
+    }
+
+    let next = doc.clone()
+    let new_items: Vec<fascia.core.ir.Item> = []
+    let el_ix: u64 = 0u64
+    for item in doc.items {
+        match item.clone() {
+            .Element(e) => {
+                if el_ix == target_ix {
+                    let mut_e = e
+                    mut_e.kind = new_kind
+                    mut_e.id = new_id.clone()
+                    new_items.push(fascia.core.ir.Item.Element(mut_e))
+                } else {
+                    new_items.push(fascia.core.ir.Item.Element(e))
+                }
+                el_ix += 1u64
+            }
+            other => new_items.push(other),
+        }
+    }
+    next.items = new_items
+    .Ok(next)
 }
 
 pub fn rename_element(

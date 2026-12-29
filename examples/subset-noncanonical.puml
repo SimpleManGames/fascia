@@ -1,0 +1,11 @@
+@startuml
+package   auth   <<layer>>   as   auth_pkg   {
+  class   Session   as   session   <<entity>>   {
+      +id: SessionId
+      +  kept   spacing : int
+  }
+  note bottom of auth
+        render-only
+  end note
+}
+@enduml

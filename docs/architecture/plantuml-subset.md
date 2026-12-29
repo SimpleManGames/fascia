@@ -14,11 +14,13 @@ Guiding rules:
   order and exact text.
 
 Implementation: `src/core/plantuml/parse.blood` and `emit.blood`
-(`namespace fascia.core.plantuml`). Model: `src/core/ir.blood`.
+(`namespace fascia.core.plantuml`). Model: `src/core/ir.blood`
+(`namespace fascia.core.ir`).
 
-## v0 — class diagrams (walking-skeleton scope)
+## Class diagrams (M1 expanded subset)
 
-The skeleton covers the structural core needed for the golden fixture:
+The class subset covers packages/namespaces, stereotypes, classified members,
+semantic relation kinds, and render-only notes.
 
 ### Framing
 
@@ -33,16 +35,47 @@ The skeleton covers the structural core needed for the golden fixture:
 
 - A line whose first non-space character is `'` is a comment, preserved
   verbatim.
-- Any other line the parser does not recognize (for example `skinparam`,
-  `!include`, `package`, `note`, `namespace`, stereotypes, member lines
-  inside an unrecognized block) becomes an opaque `raw` line with a
+- Blank lines are preserved as blank raw lines in order.
+- Any line the parser does not recognize (for example `skinparam`, `!include`,
+  a floating or aliased note, a note connector, malformed headers or
+  stereotypes, sequence syntax) becomes an opaque `raw` line with a
   `Warning` diagnostic (`"unsupported line preserved"`). It is emitted
   verbatim.
+- Inside packages, comments, blank lines and opaque lines remain `Raw` items
+  in their exact order and original text between the package markers.
 
-### Elements
+### Packages and namespaces
 
 ```
-kind name [as alias] [{]
+(package | namespace) name [<<stereotype>>...] [as alias] [{]
+  ...
+}
+```
+
+- `package` and `namespace` are synonymous block kinds; both support aliases,
+  stereotypes and nested blocks. Both keywords are preserved canonically.
+- `name` is one token. `alias` is one token; it becomes the package **ID**.
+- Stereotypes (`<<name>>`) may appear before or after `as alias`, in source
+  order. They are stored without the `<< >>` guillemets.
+- A header ending in `{` opens a block closed by a line whose trimmed text is
+  `}`. The closing line is recorded on the `PackageEnd` item.
+- A bare header without `{` declares an empty package; canonical output writes
+  it as an empty block (`package Name {\n}\n`).
+- `qualified_name` joins enclosing package names and this package name with
+  `.` (package names, not aliases). The enclosing path is the package stack.
+- Package IDs use the explicit alias when present, otherwise
+  `<kind.tag()>:<qualified_name>` (`package:auth` or
+  `namespace:auth.internal`).
+- An unclosed package at end of file reports an `Error`
+  (`"unclosed package block"`) at its header line, keeps the package and its
+  contents, and emits a synthesized closing brace.
+- A stray `}` at top level is not a package close: it stays opaque with the
+  usual warning.
+
+### Elements and stereotypes
+
+```
+kind name [<<stereotype>>...] [as alias] [<<stereotype>>...] [{]
   member line
   ...
 }
@@ -51,15 +84,23 @@ kind name [as alias] [{]
 - `kind` is `class`, `interface`, `enum`, or `abstract class` (two words).
 - `name` is one token (letters, digits, `_`, `.`, generic/qualified text with
   no spaces). `alias` is one token; it becomes the element **ID**.
-- The opening `{` may be on the header line. With `{`, subsequent lines up to
-  a line whose trimmed text is `}` are members. A blank line inside a body is
-  ignored. Members are stored as trimmed text lines; their internal syntax
-  (visibility, fields vs methods, generics) is not interpreted in v0.
-- An element header without `{` declares an empty element.
-- Alias-less elements get the derived ID `kind:name` (for example
-  `class:SessionStore`; `abstract class:Foo`).
+- One or more `<<stereotype>>` tokens may appear before or after `as alias`.
+  They are stored without guillemets in source order. A malformed or unclosed
+  stereotype header is not in the subset: it falls back to an opaque line with
+  the usual warning.
+- With `{`, subsequent lines up to a line whose trimmed text is `}` are
+  members. A blank line inside a body is ignored. An element header without
+  `{` declares an empty element.
+- Elements inside packages record the enclosing package path (`package_path`,
+  empty at top level) and `qualified_name` (`auth.Session`,
+  `auth.internal.Token`).
+- Alias-less elements get the derived ID `kind:qualified_name` (for example
+  `class:SessionStore`, `class:auth.internal.Token`,
+  `abstract-class:Foo`). Explicit aliases win over derived IDs.
 
-Canonical element formatting:
+Canonical element formatting places stereotypes after the name and before the
+alias, always uses block form (even for empty elements), and indents members
+two spaces beyond the element header:
 
 ```
 interface TokenSigner as token_signer {
@@ -68,9 +109,31 @@ interface TokenSigner as token_signer {
 }
 ```
 
-Two-space member indent, opening `{` on the header line, closing `}` alone on
-its line, always block form (even for empty elements). Original blank lines
-inside bodies are not part of canonical output.
+### Members
+
+Each non-blank member line is stored as trimmed text with classification
+metadata; the original trimmed text (including internal spacing) is preserved
+verbatim for emission:
+
+- Optional visibility prefix: `+` public, `-` private, `#` protected, `~`
+  package-private; no prefix means visibility is unspecified.
+- Optional leading `{static}` and/or `{abstract}` markers, in either order
+  with flexible whitespace between markers and the signature.
+- `kind` is `method` when the remaining signature contains `(`, otherwise
+  `field`. Enum constants without `(` classify as fields.
+- Member metadata is classification only; there is no full signature/type AST
+  in this milestone.
+
+Canonical member lines keep the two-space member indent per nesting depth and
+preserve the trimmed text exactly:
+
+```
+class Session as session {
+  +id: SessionId
+  +{static} counter: int
+  +{abstract} expire(): ()
+}
+```
 
 ### Relations
 
@@ -78,11 +141,22 @@ inside bodies are not part of canonical output.
 endpoint [ "left-card" ] arrow [ "right-card" ] endpoint [ : label ]
 ```
 
-- `endpoint` is an element name or alias (single token, no spaces).
-- Cards are double-quoted tokens (`"1"`, `"*"`, `"0..1"`); stored without quotes.
-- `arrow` is one of:
-  `-->`, `<--`, `..>`, `<..`, `--`, `..`, `<|--`, `--|>`, `<|..`, `..|>`,
-  `o--`, `--o`, `*--`, `--*`, `o..`, `..o`, `*..`, `..*`.
+- `endpoint` is an element name, alias/ID, or qualified name (a single token
+  with no spaces). Qualified endpoints resolve inside packages.
+- Cards are double-quoted tokens (`"1"`, `"*"`, `"0..1"`); stored without
+  quotes.
+- `arrow` is one of the documented arrows and determines the semantic
+  `RelationKind`:
+
+| Arrow(s) | Kind |
+|---|---|
+| `<\|--`, `--\|>` | Extension |
+| `<\|..`, `..\|>` | Realization |
+| `o--`, `--o`, `o..`, `..o` | Aggregation |
+| `*--`, `--*`, `*..`, `..*` | Composition |
+| `-->`, `<--`, `--` | Association |
+| `..>`, `<..`, `..` | Dependency |
+
 - Optional ` : label` — the colon must be surrounded by spaces; the label is
   the trimmed remainder of the line and may contain spaces.
 
@@ -96,16 +170,75 @@ HmacSigner ..> Claims : signs
 ```
 
 Relation endpoints are validated after parsing: an endpoint that matches no
-element name or alias produces a `Warning` diagnostic. The relation is still
-kept in the model and re-emitted; layout ignores unresolved edges.
+element name, ID/alias, or qualified name produces a `Warning` diagnostic
+(`unknown element '<name>' in relation`). The relation is still kept in the
+model and re-emitted; layout ignores unresolved edges.
+
+### Notes (render-only)
+
+Supported notes are anchored inline notes and anchored block notes:
+
+```
+note <left|right|top|bottom> of <target> : <text>
+```
+
+```
+note <left|right|top|bottom> of <target>
+  block line
+  ...
+end note
+```
+
+- `<target>` anchors to an element or package by name, alias/ID, or qualified
+  name.
+- Inline notes store one trimmed text line.
+- Block lines are trimmed; blank lines are preserved as empty lines in the
+  note. The closing `end note` line is recognized after trimming.
+- Notes are render-only in this milestone and have no layout impact.
+- An unclosed note block at end of file reports an `Error`
+  (`"unclosed note block"`) at its header line and still keeps the note.
+- After parsing, note anchors are validated against elements and packages. An
+  unresolved anchor produces a `Warning` (`unknown note target '<name>'`) and
+  the note is retained.
+- Floating notes (`note "text" as N1`) and note connectors/aliases are outside
+  the subset: they stay opaque with the usual warning.
+
+Canonical notes place inline text after ` : ` on one line. Block note lines
+are indented two spaces beyond the note header and empty lines have no trailing
+spaces; `end note` sits at the note header indent.
+
+### Canonical emission
+
+- `@startuml` first line, `@enduml` last line, LF line endings, one trailing
+  newline.
+- Package nesting adds two spaces of indentation per depth. Package headers,
+  closing braces, elements, relations and notes sit at their current depth.
+- Element headers use `kind Name <<stereotype>>... as alias {`, the opening
+  `{` on the header line, members indented two spaces beyond the element, and
+  the closing `}` on its own line at the element depth. Elements are always
+  emitted in block form, even when empty.
+- Package headers use `package|namespace Name <<stereotype>>... as alias {`;
+  empty blocks emit `{\n}\n`.
+- Relations use single spaces, quoted multiplicities and ` : label`.
+- Inline notes emit on one line; block notes emit indented trimmed lines and
+  `end note`.
+- Raw items (comments, blanks, opaque lines) are emitted verbatim without
+  re-indentation.
+
+For canonical input, `parse → emit` is byte-identical; non-canonical subset
+input re-emits canonically and remains stable across repeated round-trips.
 
 ### Diagnostics
 
-`Diagnostic { line, severity, message }` with `line` 1-based:
+`Diagnostic { line, severity, message }` with `line` 1-based (0 for
+file-level diagnostics):
 
-- `Error`: missing `@startuml` / `@enduml`, unclosed element block.
-- `Warning`: unsupported line preserved as opaque, malformed element or
-  relation header (falls back to opaque), unresolved relation endpoint.
+- `Error`: missing `@startuml` / `@enduml`, unexpected `@startuml`, line
+  outside frame, unclosed element block, unclosed package block, unclosed note
+  block.
+- `Warning`: unsupported line preserved as opaque, unexpected `@enduml`
+  preserved, malformed element/package/note/relation header (falls back to
+  opaque), unresolved relation endpoint, unresolved note target.
 
 The parser never traps on arbitrary input.
 
@@ -115,11 +248,24 @@ Accepted (canonical):
 
 ```
 @startuml
-class Session as session {
-  +id: SessionId
-  +isExpired(now: Instant): bool
+' auth subsystem
+package auth <<layer>> as auth_pkg {
+  class Session <<entity>> as session {
+    +id: SessionId
+    +{static} counter: int
+    +{abstract} expire(): ()
+  }
+  namespace internal <<infra>> {
+    class Token <<entity>> {
+      ~tokenId: str
+    }
+  }
+  note right of session : In memory only
+  note bottom of auth
+    render-only
+  end note
 }
-SessionStore "1" o-- "*" Session : stores
+session "1" o-- "*" auth.internal.Token : issues
 @enduml
 ```
 
@@ -127,35 +273,35 @@ Accepted but non-canonical (re-emitted canonically):
 
 ```
 @startuml
-class   Session   as   session   {
+package   auth   <<layer>>   as   auth_pkg   {
+  class   Session   as   session   <<entity>>   {
       +id: SessionId
+      +  kept   spacing : int
+  }
+  note bottom of auth
+        render-only
+  end note
 }
-SessionStore   o--   Session:stores
 @enduml
 ```
 
-Re-emits with single spaces between header tokens, two-space member indent, and
-` : stores` label spacing.
+Re-emits with single spaces in headers, stereotypes moved after the name
+before `as`, two-space nesting/member indentation, and trimmed note block
+lines.
 
 Rejected as subset syntax (preserved as opaque + diagnostic, not dropped):
 
 ```
 @startuml
 skinparam shadowing false
-package auth {
-  class Session
-}
+class Broken <<entity
+note "floating" as N1
 @enduml
 ```
 
-Planned after the skeleton (M1): packages/namespaces, notes (render-only),
-stereotype annotations, visibility/static/abstract member parsing, relation
-multiplicities with qualified names, and richer canonicalization. Until then
-these stay opaque and safe.
-
 ## Planned sequence subset (M8 sketch)
 
-Not parsed in v0. Target syntax:
+Not parsed yet. Target syntax:
 
 ```
 @startuml
@@ -185,6 +331,9 @@ opaque-line policy.
   auth subsystem). `parse → emit` byte-identical; layout invariants; live
   reload demo.
 - `examples/golden-path.puml` — full illustrative mock-up from the plan,
-  kept as the target fixture for M1+ (not all lines are in the v0 subset yet;
-  check `docs/architecture/plantuml-subset.md` before using it as a round-trip
+  kept as a target fixture (not all lines are in the subset yet; check
+  `docs/architecture/plantuml-subset.md` before using it as a round-trip
   golden).
+- Additional golden fixtures covering the expanded class subset (packages,
+  stereotypes, classified members, relation kinds, notes) are tracked in
+  issue #15.

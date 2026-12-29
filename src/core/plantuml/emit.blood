@@ -14,6 +14,9 @@ pub fn emit_document(doc: fascia.core.ir.Document) -> str {
         match item {
             .Element(e) => emit_element_into(e, mut out),
             .Relation(r) => emit_relation_into(r, mut out),
+            .PackageStart(_) => (),
+            .PackageEnd(_) => (),
+            .Note(_) => (),
             .Raw(raw) => {
                 out.push(raw.text)
                 out.push("\n")

@@ -174,7 +174,7 @@ pub fn poll_reload(
     match poll.text {
         .Some(text) => {
             if text != s.diagram.text {
-                let next = fascia.io.parse_diagram(text)
+                let next = fascia.io.parse_diagram_at(s.path, text)
                 s.diagram = move next
                 s.status = status_line(s.diagram.doc, s.diagram.text)
             } else if had_watch_error {

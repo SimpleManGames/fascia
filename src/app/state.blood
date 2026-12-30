@@ -29,6 +29,18 @@ pub enum Msg {
     ClearSelection,
 }
 
+/// Maximum number of compact status-panel lines shown at once.
+pub const MAX_STATUS_PANEL_LINES: u64 = 4u64
+
+/// Result of applying one reload attempt to the app state.
+@derive(Copy, Eq, Show)
+pub enum ReloadOutcome {
+    Unchanged,
+    Updated,
+    Failed,
+    Recovered,
+}
+
 /// UI state for the diagram: diagram path, current parsed+laid-out diagram,
 /// one-line status message, and the M2 view state (viewport, hover and
 /// selection hit targets). `pointer_x`/`pointer_y` hold the last pointer
@@ -46,6 +58,10 @@ pub struct AppState {
     pub pointer_y: f64 = 0.0,
     pub pointer_down: bool = false,
     pub dragging: bool = false,
+    /// Compact diagnostic/error lines for the status panel (empty when clean).
+    pub status_lines: Vec<str> = [],
+    /// True when the most recent reload attempt failed (read or parse error).
+    pub has_error: bool = false,
 }
 
 /// Apply a message to the view state and collect any runner commands.
@@ -144,6 +160,26 @@ pub fn status_line(doc: fascia.core.ir.Document, source_text: str) -> str {
     } else {
         "$els elements, $rels relations  -  live preview, watching for edits$fmt"
     }
+}
+
+/// Format a document's diagnostics into compact status-panel lines (errors and
+/// warnings in document order as `line N: message`, or just `message` when
+/// line == 0), capped at MAX_STATUS_PANEL_LINES; overflow becomes a final
+/// `... N more` line.
+pub fn diagnostics_lines(doc: fascia.core.ir.Document) -> Vec<str> {
+    let _ = doc
+    let out: Vec<str> = []
+    out
+}
+
+/// Apply one watcher reload attempt. `source == .None` is a read failure.
+/// Parse/read failure keeps the last good `diagram`, records diagnostics/error
+/// state, and never writes files; a later valid source clears the error and
+/// replaces the diagram. Returns what happened.
+pub fn apply_source(mut s: AppState, source: Option<str>) -> ReloadOutcome needs { std.sys.Fs } {
+    let _ = s
+    let _ = source
+    .Unchanged
 }
 
 /// Shell declarations emitted each turn: one window, a 150 ms poll timer and

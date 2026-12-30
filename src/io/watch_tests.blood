@@ -97,3 +97,423 @@ test "base_name handles both separators and missing files return none" {
         assert missing is .None
     }
 }
+
+test "content_hash is a deterministic 64-char lowercase BLAKE3 hex digest" {
+    let empty = content_hash("")
+    assert empty.len() == 64u64
+    // Official BLAKE3 digest of the empty input.
+    assert empty == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+    assert content_hash("") == empty
+
+    let hello = content_hash("hello")
+    assert hello.len() == 64u64
+    assert hello == content_hash("hello")
+    assert hello != content_hash("hello!")
+    assert content_hash("héllo").len() == 64u64
+    assert content_hash("héllo") != hello
+
+    let i: u64 = 0u64
+    while i < hello.len() {
+        let b: u8 = hello.byte(i)
+        let is_digit = b >= 48u8 && b <= 57u8
+        let is_hex_alpha = b >= 97u8 && b <= 102u8
+        assert is_digit || is_hex_alpha
+        i += 1u64
+    }
+}
+
+test "debounce is due only after DEBOUNCE_MS of quiet and extends on new events" {
+    assert DEBOUNCE_MS == 100u64
+    let idle = WatchState.new("diagram.puml", "initial")
+    assert !idle.reload_due(1_000u64)
+    let idle_take = idle.take_change("changed", 1_000u64)
+    assert idle_take is .None
+
+    let s = WatchState.new("diagram.puml", "initial")
+    s.note_change(1_000u64)
+    assert !s.reload_due(1_099u64)
+    assert s.reload_due(1_100u64)
+    assert s.reload_due(1_101u64)
+
+    let extended = WatchState.new("diagram.puml", "initial")
+    extended.note_change(1_000u64)
+    extended.note_change(1_050u64)
+    assert !extended.reload_due(1_149u64)
+    assert extended.reload_due(1_150u64)
+
+    let early = WatchState.new("diagram.puml", "initial")
+    early.note_change(1_000u64)
+    let too_soon = early.take_change("changed", 1_099u64)
+    assert too_soon is .None
+    let once_due = early.take_change("changed", 1_100u64)
+    match once_due {
+        .Some(text) => assert text == "changed",
+        .None => assert false,
+    }
+}
+
+test "self-write and last-accepted hashes suppress unchanged content" {
+    let s = WatchState.new("diagram.puml", "alpha")
+
+    // Reloading the already-loaded content is suppressed and clears pending.
+    s.note_change(1_000u64)
+    let initial_again = s.take_change("alpha", 1_100u64)
+    assert initial_again is .None
+    let no_pending = s.take_change("gamma", 1_200u64)
+    assert no_pending is .None
+
+    // The app's own recorded write is suppressed.
+    s.record_self_write("beta")
+    s.note_change(2_000u64)
+    let own_write = s.take_change("beta", 2_100u64)
+    assert own_write is .None
+
+    // Different external content is delivered once.
+    s.note_change(3_000u64)
+    let external = s.take_change("gamma", 3_100u64)
+    match external {
+        .Some(text) => assert text == "gamma",
+        .None => assert false,
+    }
+    let after_delivery = s.take_change("delta", 3_200u64)
+    assert after_delivery is .None
+
+    // Repeating the same external content is ignored (last_hash).
+    s.note_change(4_000u64)
+    let repeated = s.take_change("gamma", 4_100u64)
+    assert repeated is .None
+
+    // A genuinely newer external write is delivered again.
+    s.note_change(5_000u64)
+    let next = s.take_change("delta", 5_100u64)
+    match next {
+        .Some(text) => assert text == "delta",
+        .None => assert false,
+    }
+}
+
+test "self-write hash does not suppress a later external write back to the same content" {
+    let s = WatchState.new("diagram.puml", "alpha")
+
+    // The app records its own write of "beta".
+    s.record_self_write("beta")
+
+    // An external write of "gamma" is delivered and becomes the last accepted content.
+    s.note_change(1_000u64)
+    let external = s.take_change("gamma", 1_100u64)
+    match external {
+        .Some(text) => assert text == "gamma",
+        .None => assert false,
+    }
+
+    // The external writer then changes the file back to "beta". It differs from
+    // the last accepted content, so it must be delivered instead of being
+    // suppressed by the stale self-write hash.
+    s.note_change(2_000u64)
+    let back_to_beta = s.take_change("beta", 2_100u64)
+    match back_to_beta {
+        .Some(text) => assert text == "beta",
+        .None => assert false,
+    }
+
+    // Re-reading the already accepted content is still suppressed (last_hash).
+    s.note_change(3_000u64)
+    let repeated = s.take_change("beta", 3_100u64)
+    assert repeated is .None
+}
+
+test "poll_watch suppresses app self-writes and delivers external content once" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("fascia-watch-self")?
+        defer tmp.close() ?? ()
+        let root: str = tmp.path().clone()
+        let path: str = std.path.join(root, "diagram.puml")
+        let initial = "@startuml\nclass A as a\n@enduml\n"
+        std.sys.write_text(path, initial)?
+
+        let w_opt = open_watch_state(path, initial)
+        let pair = match move w_opt {
+            .Some(p) => p,
+            .None => {
+                assert false
+                return
+            },
+        }
+        let (w, s) = pair
+        defer watch.Watch.close(move w)
+        let batch: Vec<watch.Event> = Vec.with_capacity(16u64)
+
+        let baseline = poll_watch(mut w, mut s, mut batch, 20u64)
+        assert !baseline.error
+        assert baseline.status.len() == 0u64
+        assert baseline.text is .None
+
+        // Rewriting the loaded bytes is a no-op/self write and must be ignored.
+        std.sys.write_text(path, initial)?
+        let saw_loaded_activity = false
+        let returned_loaded = false
+        let start = std.sys.Clock.now()
+        while std.sys.Clock.now() - start < 700_000_000u64 {
+            let p = poll_watch(mut w, mut s, mut batch, 20u64)
+            assert !p.error
+            assert p.status.len() == 0u64
+            if p.pending { saw_loaded_activity = true }
+            if p.text is .Some(_) { returned_loaded = true }
+        }
+        assert saw_loaded_activity
+        assert !returned_loaded
+
+        // An app-recorded write with new bytes is also ignored via self_hash.
+        let app_text = "@startuml\nclass B as b\n@enduml\n"
+        s.record_self_write(app_text)
+        std.sys.write_text(path, app_text)?
+        let saw_app_activity = false
+        let returned_app = false
+        let start_app = std.sys.Clock.now()
+        while std.sys.Clock.now() - start_app < 700_000_000u64 {
+            let p = poll_watch(mut w, mut s, mut batch, 20u64)
+            assert !p.error
+            assert p.status.len() == 0u64
+            if p.pending { saw_app_activity = true }
+            if p.text is .Some(_) { returned_app = true }
+        }
+        assert saw_app_activity
+        assert !returned_app
+
+        // Different external bytes are delivered exactly once.
+        let external = "@startuml\nclass C as c\n@enduml\n"
+        std.sys.write_text(path, external)?
+        let delivered = false
+        let duplicate = false
+        let unexpected = false
+        let start_ext = std.sys.Clock.now()
+        while std.sys.Clock.now() - start_ext < 2_000_000_000u64 && !delivered {
+            let p = poll_watch(mut w, mut s, mut batch, 20u64)
+            assert !p.error
+            assert p.status.len() == 0u64
+            if p.text is .Some(t) {
+                if t == external {
+                    delivered = true
+                } else {
+                    unexpected = true
+                }
+            }
+        }
+        assert delivered
+        assert !unexpected
+
+        // Duplicate watcher events for the same content must not reload again.
+        let start_dup = std.sys.Clock.now()
+        while std.sys.Clock.now() - start_dup < 600_000_000u64 {
+            let p = poll_watch(mut w, mut s, mut batch, 20u64)
+            assert !p.error
+            assert p.status.len() == 0u64
+            if p.text is .Some(t) {
+                if t == external {
+                    duplicate = true
+                } else {
+                    unexpected = true
+                }
+            }
+        }
+        assert !duplicate
+        assert !unexpected
+    }
+}
+
+test "poll_watch debounces a burst and delivers only the final content once" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("fascia-watch-burst")?
+        defer tmp.close() ?? ()
+        let root: str = tmp.path().clone()
+        let path: str = std.path.join(root, "diagram.puml")
+        let initial = "@startuml\nclass A as a\n@enduml\n"
+        std.sys.write_text(path, initial)?
+
+        let w_opt = open_watch_state(path, initial)
+        let pair = match move w_opt {
+            .Some(p) => p,
+            .None => {
+                assert false
+                return
+            },
+        }
+        let (w, s) = pair
+        defer watch.Watch.close(move w)
+        let batch: Vec<watch.Event> = Vec.with_capacity(16u64)
+
+        let first = "@startuml\nclass B as b\n@enduml\n"
+        let second = "@startuml\nclass C as c\n@enduml\n"
+        std.sys.write_text(path, first)?
+        std.sys.write_text(path, second)?
+
+        let delivered = 0u64
+        let unexpected = false
+        let start = std.sys.Clock.now()
+        while std.sys.Clock.now() - start < 2_000_000_000u64 && delivered == 0u64 {
+            let p = poll_watch(mut w, mut s, mut batch, 20u64)
+            assert !p.error
+            assert p.status.len() == 0u64
+            if p.text is .Some(t) {
+                if t == second {
+                    delivered += 1u64
+                } else {
+                    unexpected = true
+                }
+            }
+        }
+        assert delivered == 1u64
+        assert !unexpected
+
+        let start_dup = std.sys.Clock.now()
+        while std.sys.Clock.now() - start_dup < 600_000_000u64 {
+            let p = poll_watch(mut w, mut s, mut batch, 20u64)
+            assert !p.error
+            assert p.status.len() == 0u64
+            if p.text is .Some(t) {
+                if t == second {
+                    delivered += 1u64
+                } else {
+                    unexpected = true
+                }
+            }
+        }
+        assert delivered == 1u64
+        assert !unexpected
+    }
+}
+
+test "poll_watch reports a deleted file as an error and recovers when it returns" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("fascia-watch-file-error")?
+        defer tmp.close() ?? ()
+        let root: str = tmp.path().clone()
+        let path: str = std.path.join(root, "diagram.puml")
+        let initial = "@startuml\nclass A as a\n@enduml\n"
+        std.sys.write_text(path, initial)?
+
+        let w_opt = open_watch_state(path, initial)
+        let pair = match move w_opt {
+            .Some(p) => p,
+            .None => {
+                assert false
+                return
+            },
+        }
+        let (w, s) = pair
+        defer watch.Watch.close(move w)
+        let batch: Vec<watch.Event> = Vec.with_capacity(16u64)
+
+        let baseline = poll_watch(mut w, mut s, mut batch, 20u64)
+        assert !baseline.error
+        assert baseline.status.len() == 0u64
+
+        std.sys.Fs.remove(path)?
+        let saw_error = false
+        let start_err = std.sys.Clock.now()
+        while std.sys.Clock.now() - start_err < 2_000_000_000u64 && !saw_error {
+            let p = poll_watch(mut w, mut s, mut batch, 50u64)
+            if p.error && p.status.len() > 0u64 {
+                saw_error = true
+            }
+        }
+        assert saw_error
+
+        let updated = "@startuml\nclass D as d\n@enduml\n"
+        std.sys.write_text(path, updated)?
+        let recovered = false
+        let delivered = false
+        let unexpected = false
+        let start_rec = std.sys.Clock.now()
+        while std.sys.Clock.now() - start_rec < 2_500_000_000u64 && !recovered {
+            let p = poll_watch(mut w, mut s, mut batch, 20u64)
+            if !p.error && p.status.len() == 0u64 && p.text is .Some(t) {
+                if t == updated {
+                    delivered = true
+                    recovered = true
+                } else {
+                    unexpected = true
+                }
+            }
+            if p.text is .Some(t) && t != updated {
+                unexpected = true
+            }
+        }
+        assert recovered
+        assert delivered
+        assert !unexpected
+
+        let settled = poll_watch(mut w, mut s, mut batch, 50u64)
+        assert !settled.error
+        assert settled.status.len() == 0u64
+    }
+}
+
+test "poll_watch reports root loss as an error and recovers when the root returns" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("fascia-watch-root-error")?
+        defer tmp.close() ?? ()
+        let base: str = tmp.path().clone()
+        let root: str = std.path.join(base, "watched")
+        std.sys.Fs.make_dir_all(root)?
+        let path: str = std.path.join(root, "diagram.puml")
+        let initial = "@startuml\nclass A as a\n@enduml\n"
+        std.sys.write_text(path, initial)?
+
+        let w_opt = open_watch_state(path, initial)
+        let pair = match move w_opt {
+            .Some(p) => p,
+            .None => {
+                assert false
+                return
+            },
+        }
+        let (w, s) = pair
+        defer watch.Watch.close(move w)
+        let batch: Vec<watch.Event> = Vec.with_capacity(16u64)
+
+        let baseline = poll_watch(mut w, mut s, mut batch, 20u64)
+        assert !baseline.error
+        assert baseline.status.len() == 0u64
+
+        std.sys.Fs.remove_tree(root)?
+        let saw_error = false
+        let start_err = std.sys.Clock.now()
+        while std.sys.Clock.now() - start_err < 2_000_000_000u64 && !saw_error {
+            let p = poll_watch(mut w, mut s, mut batch, 50u64)
+            if p.error && p.status.len() > 0u64 {
+                saw_error = true
+            }
+        }
+        assert saw_error
+
+        std.sys.Fs.make_dir_all(root)?
+        let updated = "@startuml\nclass R as r\n@enduml\n"
+        std.sys.write_text(path, updated)?
+        let recovered = false
+        let delivered = false
+        let unexpected = false
+        let start_rec = std.sys.Clock.now()
+        while std.sys.Clock.now() - start_rec < 2_500_000_000u64 && !recovered {
+            let p = poll_watch(mut w, mut s, mut batch, 20u64)
+            if !p.error && p.status.len() == 0u64 && p.text is .Some(t) {
+                if t == updated {
+                    delivered = true
+                    recovered = true
+                } else {
+                    unexpected = true
+                }
+            }
+            if p.text is .Some(t) && t != updated {
+                unexpected = true
+            }
+        }
+        assert recovered
+        assert delivered
+        assert !unexpected
+
+        let settled = poll_watch(mut w, mut s, mut batch, 50u64)
+        assert !settled.error
+        assert settled.status.len() == 0u64
+    }
+}

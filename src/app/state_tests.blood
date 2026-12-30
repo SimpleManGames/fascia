@@ -229,6 +229,89 @@ test "viewport messages preserve hover and selection state" {
     assert s.selection == HitTarget.None
 }
 
+priv fn state_test_find_node(d: fascia.io.Diagram, id: str) -> u64 {
+    let i: u64 = 0u64
+    while i < d.layout.nodes.len() {
+        if d.layout.nodes[i].id == id {
+            return i
+        }
+        i += 1u64
+    }
+    d.layout.nodes.len()
+}
+
+test "poll_reload preserves layout sidecar pins after an external edit" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("fascia-reload-pins")?
+        defer tmp.close() ?? ()
+        let root: str = tmp.path().clone()
+        let path: str = std.path.join(root, "diagram.puml")
+        let initial = "@startuml\nclass A as a {\n}\nclass B as b {\n}\na --> b\n@enduml\n"
+        std.sys.write_text(path, initial)?
+
+        let sidecar = fascia.core.sidecars.LayoutSidecar.new()
+        sidecar.set("a", fascia.core.layout.Point { x: 444.5, y: 222.25 })
+        assert fascia.core.sidecars.write_layout_for(path, sidecar).is_ok()
+
+        let auto_diagram = fascia.io.parse_diagram(initial)
+        let auto_ix = state_test_find_node(auto_diagram, "a")
+        assert auto_ix < auto_diagram.layout.nodes.len()
+        let auto_rect = auto_diagram.layout.nodes[auto_ix].rect
+        assert auto_rect.x != 444.5 || auto_rect.y != 222.25
+
+        // Startup loads the diagram through load_diagram, which applies pins.
+        let initial_diagram = match fascia.io.load_diagram(path) {
+            .Some(d) => d,
+            .None => {
+                assert false
+                return
+            },
+        }
+        let initial_ix = state_test_find_node(initial_diagram, "a")
+        assert initial_ix < initial_diagram.layout.nodes.len()
+        assert initial_diagram.layout.nodes[initial_ix].rect.x == 444.5
+        assert initial_diagram.layout.nodes[initial_ix].rect.y == 222.25
+
+        let w_opt = fascia.io.open_watch_state(path, initial_diagram.text)
+        let pair = match move w_opt {
+            .Some(p) => p,
+            .None => {
+                assert false
+                return
+            },
+        }
+        let (w, ws) = pair
+        defer watch.Watch.close(move w)
+        let batch: Vec<watch.Event> = Vec.with_capacity(16u64)
+
+        let status = status_line(initial_diagram.doc, initial_diagram.text)
+        let s = AppState {
+            path: path.clone(),
+            diagram: initial_diagram,
+            status,
+        }
+
+        // External edit adds a new element while keeping the pinned id `a`.
+        let edited = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\na --> b\nb --> c\n@enduml\n"
+        std.sys.write_text(path, edited)?
+
+        let reloaded = false
+        let start = std.sys.Clock.now()
+        while std.sys.Clock.now() - start < 3_000_000_000u64 && !reloaded {
+            poll_reload(mut s, mut w, mut ws, mut batch)
+            if s.diagram.text == edited {
+                reloaded = true
+            }
+        }
+        assert reloaded
+
+        let ix = state_test_find_node(s.diagram, "a")
+        assert ix < s.diagram.layout.nodes.len()
+        assert s.diagram.layout.nodes[ix].rect.x == 444.5
+        assert s.diagram.layout.nodes[ix].rect.y == 222.25
+    }
+}
+
 test "FitView fits the layout bounds into the requested view size" {
     let s = state_test_new()
     let width = 900.0

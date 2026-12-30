@@ -251,3 +251,292 @@ test "FitView fits the layout bounds into the requested view size" {
         fascia.core.layout.Point { x: width / 2.0, y: height / 2.0 },
     )
 }
+
+// ---- Error-state status panel and reload recovery ----
+
+priv fn state_test_valid_source() -> str {
+    "@startuml\nclass A as a {\n}\nclass B as b {\n}\na --> b\n@enduml\n"
+}
+
+priv fn state_test_diag(
+    line: u32,
+    severity: fascia.core.ir.Severity,
+    message: str,
+) -> fascia.core.ir.Diagnostic {
+    fascia.core.ir.Diagnostic {
+        line,
+        span: fascia.core.ir.Span {
+            start_line: 0u32,
+            start_col: 0u32,
+            end_line: 0u32,
+            end_col: 0u32,
+        },
+        severity,
+        message: message.clone(),
+    }
+}
+
+priv fn state_test_find_node(l: fascia.core.layout.Layout, id: str) -> u64 {
+    let i: u64 = 0u64
+    while i < l.nodes.len() {
+        if l.nodes[i].id == id {
+            return i
+        }
+        i += 1u64
+    }
+    l.nodes.len()
+}
+
+test "diagnostics_lines formats line-prefixed diagnostics in order and caps overflow" {
+    let empty = fascia.core.ir.Document { items: [], diagnostics: [] }
+    let none = diagnostics_lines(empty)
+    assert none.len() == 0u64
+
+    let ordered: Vec<fascia.core.ir.Diagnostic> = []
+    ordered.push(state_test_diag(7u32, .Error, "unclosed element block"))
+    ordered.push(state_test_diag(0u32, .Error, "missing @enduml"))
+    ordered.push(state_test_diag(3u32, .Warning, "unsupported line preserved"))
+    let doc3 = fascia.core.ir.Document { items: [], diagnostics: ordered }
+    let lines3 = diagnostics_lines(doc3)
+    assert lines3.len() == 3u64
+    assert lines3[0] == "line 7: unclosed element block"
+    assert lines3[1] == "missing @enduml"
+    assert lines3[2] == "line 3: unsupported line preserved"
+
+    let four: Vec<fascia.core.ir.Diagnostic> = []
+    four.push(state_test_diag(1u32, .Warning, "one"))
+    four.push(state_test_diag(2u32, .Warning, "two"))
+    four.push(state_test_diag(3u32, .Warning, "three"))
+    four.push(state_test_diag(4u32, .Warning, "four"))
+    let doc4 = fascia.core.ir.Document { items: [], diagnostics: four }
+    let lines4 = diagnostics_lines(doc4)
+    assert lines4.len() == 4u64
+    assert lines4[0] == "line 1: one"
+    assert lines4[1] == "line 2: two"
+    assert lines4[2] == "line 3: three"
+    assert lines4[3] == "line 4: four"
+
+    let five: Vec<fascia.core.ir.Diagnostic> = []
+    five.push(state_test_diag(1u32, .Error, "one"))
+    five.push(state_test_diag(2u32, .Error, "two"))
+    five.push(state_test_diag(3u32, .Warning, "three"))
+    five.push(state_test_diag(4u32, .Warning, "four"))
+    five.push(state_test_diag(5u32, .Warning, "five"))
+    let doc5 = fascia.core.ir.Document { items: [], diagnostics: five }
+    let lines5 = diagnostics_lines(doc5)
+    assert lines5.len() == MAX_STATUS_PANEL_LINES
+    assert lines5.len() == 4u64
+    assert lines5[0] == "line 1: one"
+    assert lines5[1] == "line 2: two"
+    assert lines5[2] == "line 3: three"
+    assert lines5[3] == "... 2 more"
+
+    let six: Vec<fascia.core.ir.Diagnostic> = []
+    six.push(state_test_diag(1u32, .Error, "a"))
+    six.push(state_test_diag(2u32, .Error, "b"))
+    six.push(state_test_diag(3u32, .Error, "c"))
+    six.push(state_test_diag(4u32, .Error, "d"))
+    six.push(state_test_diag(0u32, .Error, "e"))
+    six.push(state_test_diag(0u32, .Error, "f"))
+    let doc6 = fascia.core.ir.Document { items: [], diagnostics: six }
+    let lines6 = diagnostics_lines(doc6)
+    assert lines6.len() == 4u64
+    assert lines6[0] == "line 1: a"
+    assert lines6[1] == "line 2: b"
+    assert lines6[2] == "line 3: c"
+    assert lines6[3] == "... 3 more"
+}
+
+test "apply_source keeps the last good diagram on parse failure and recovers on a fix" provide { std.sys.Host } {
+    let valid = state_test_valid_source()
+    let s = AppState {
+        path: "diagram.puml",
+        diagram: fascia.io.parse_diagram(valid),
+        status: "ready",
+    }
+    let base_text = s.diagram.text.clone()
+    let base_x = s.diagram.layout.nodes[0].rect.x
+    let base_y = s.diagram.layout.nodes[0].rect.y
+    let base_node_id = s.diagram.layout.nodes[0].id.clone()
+
+    let broken = "@startuml\nclass A as a {\n  +x: int\n"
+    let failed = apply_source(mut s, .Some(broken))
+    assert failed == ReloadOutcome.Failed
+    assert s.has_error
+    assert s.status.contains("2 error(s)")
+    assert s.status.contains("0 warning(s)")
+    assert s.status.contains("keeping the last good render")
+    assert s.status_lines.len() == 2u64
+    assert s.status_lines[0] == "line 2: unclosed element block"
+    assert s.status_lines[1] == "missing @enduml"
+    assert s.diagram.text == base_text
+    assert s.diagram.layout.nodes.len() == 2u64
+    assert s.diagram.layout.edges.len() == 1u64
+    assert s.diagram.layout.nodes[0].id == base_node_id
+    assert s.diagram.layout.nodes[0].rect.x == base_x
+    assert s.diagram.layout.nodes[0].rect.y == base_y
+
+    // A second broken source while already in error stays failed and updates the panel.
+    let broken2 = "@startuml\nclass A as a {\n}\n}\n"
+    let failed2 = apply_source(mut s, .Some(broken2))
+    assert failed2 == ReloadOutcome.Failed
+    assert s.has_error
+    assert s.status.contains("1 error(s)")
+    assert s.status.contains("1 warning(s)")
+    assert s.status.contains("keeping the last good render")
+    assert s.status_lines.len() == 2u64
+    assert s.status_lines[0] == "line 4: unsupported line preserved"
+    assert s.status_lines[1] == "missing @enduml"
+    assert s.diagram.text == base_text
+    assert s.diagram.layout.nodes.len() == 2u64
+    assert s.diagram.layout.edges.len() == 1u64
+    assert s.diagram.layout.nodes[0].rect.x == base_x
+    assert s.diagram.layout.nodes[0].rect.y == base_y
+
+    let fixed = "@startuml\nclass A as a {\n  +x: int\n}\nclass B as b {\n}\nclass C as c {\n}\na --> b\n@enduml\n"
+    let recovered = apply_source(mut s, .Some(fixed.clone()))
+    assert recovered == ReloadOutcome.Recovered
+    assert !s.has_error
+    assert s.diagram.text == fixed
+    assert fascia.core.ir.Document.element_count(s.diagram.doc) == 3u64
+    assert fascia.core.ir.Document.relation_count(s.diagram.doc) == 1u64
+    assert s.diagram.layout.nodes.len() == 3u64
+    assert s.diagram.layout.edges.len() == 1u64
+    assert s.status_lines.len() == 0u64
+    assert s.status == "3 elements, 1 relations  -  live preview, watching for edits"
+}
+
+test "apply_source reports read failure and recovers when a valid source arrives" provide { std.sys.Host } {
+    let valid = state_test_valid_source()
+    let s = AppState {
+        path: "diagram.puml",
+        diagram: fascia.io.parse_diagram(valid),
+        status: "ready",
+    }
+    let base_text = s.diagram.text.clone()
+    let base_bounds_w = s.diagram.layout.bounds.w
+
+    let failed = apply_source(mut s, .None)
+    assert failed == ReloadOutcome.Failed
+    assert s.has_error
+    assert s.status == "read failed  -  keeping the last good render"
+    assert s.status_lines.len() == 1u64
+    assert s.status_lines[0] == "read failed  -  keeping the last good render"
+    assert s.diagram.text == base_text
+    assert s.diagram.layout.nodes.len() == 2u64
+    assert s.diagram.layout.edges.len() == 1u64
+    assert s.diagram.layout.bounds.w == base_bounds_w
+
+    let fixed = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\na --> b\n@enduml\n"
+    let recovered = apply_source(mut s, .Some(fixed.clone()))
+    assert recovered == ReloadOutcome.Recovered
+    assert !s.has_error
+    assert s.diagram.text == fixed
+    assert fascia.core.ir.Document.element_count(s.diagram.doc) == 3u64
+    assert s.diagram.layout.nodes.len() == 3u64
+    assert s.status_lines.len() == 0u64
+    assert s.status == "3 elements, 1 relations  -  live preview, watching for edits"
+}
+
+test "warnings are diagnostics but not fatal and clear when fixed" provide { std.sys.Host } {
+    let s = state_test_new()
+    let warning_source = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nskinparam shadowing false\na --> b\n@enduml\n"
+    let updated = apply_source(mut s, .Some(warning_source.clone()))
+    assert updated == ReloadOutcome.Updated
+    assert !s.has_error
+    assert s.diagram.text == warning_source
+    assert fascia.core.ir.Document.element_count(s.diagram.doc) == 2u64
+    assert fascia.core.ir.Document.relation_count(s.diagram.doc) == 1u64
+    assert s.diagram.layout.nodes.len() == 2u64
+    assert s.diagram.layout.edges.len() == 1u64
+    assert s.status_lines.len() == 1u64
+    assert s.status_lines[0] == "line 6: unsupported line preserved"
+    assert s.status.contains("1 warning(s)")
+    assert s.status.contains("unsupported lines preserved as opaque text")
+    assert !s.status.contains("keeping the last good render")
+
+    let clean = state_test_valid_source()
+    let cleaned = apply_source(mut s, .Some(clean.clone()))
+    assert cleaned == ReloadOutcome.Updated
+    assert !s.has_error
+    assert s.diagram.text == clean
+    assert s.status_lines.len() == 0u64
+    assert s.status == "2 elements, 1 relations  -  live preview, watching for edits"
+}
+
+test "apply_source is unchanged for identical valid source and recovers identical source after failure" provide { std.sys.Host } {
+    let valid = state_test_valid_source()
+    let s = AppState {
+        path: "diagram.puml",
+        diagram: fascia.io.parse_diagram(valid),
+        status: "ready",
+    }
+    let unchanged = apply_source(mut s, .Some(valid.clone()))
+    assert unchanged == ReloadOutcome.Unchanged
+    assert !s.has_error
+    assert s.status_lines.len() == 0u64
+    assert s.diagram.text == valid
+    assert !s.status.contains("keeping the last good render")
+    assert !s.status.contains("error")
+
+    let broken = "@startuml\nclass A as a {\n"
+    let failed = apply_source(mut s, .Some(broken))
+    assert failed == ReloadOutcome.Failed
+    assert s.has_error
+    assert s.diagram.text == valid
+
+    let recovered = apply_source(mut s, .Some(valid.clone()))
+    assert recovered == ReloadOutcome.Recovered
+    assert !s.has_error
+    assert s.diagram.text == valid
+    assert s.status_lines.len() == 0u64
+    assert s.status == "2 elements, 1 relations  -  live preview, watching for edits"
+}
+
+test "apply_source never writes diagram or sidecar files on parse or read failure" provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("fascia-status")?
+    defer tmp.close() ?? ()
+    let root: str = tmp.path().clone()
+    let diagram_path: str = std.path.join(root, "feature.puml")
+    let layout_path: str = std.path.join(root, "feature.layout.json")
+    let original = state_test_valid_source()
+    let sidecar_text = "{\"version\":1,\"positions\":{\"a\":{\"x\":444.5,\"y\":222.25}}}\n"
+    std.sys.write_text(diagram_path, original)?
+    std.sys.write_text(layout_path, sidecar_text)?
+    assert std.sys.Fs.list(root)?.len() == 2u64
+
+    let s = AppState {
+        path: diagram_path.clone(),
+        diagram: fascia.io.parse_diagram(original),
+        status: "ready",
+    }
+
+    let broken = "@startuml\nclass A as a {\n  +x: int\n"
+    let parse_failed = apply_source(mut s, .Some(broken))
+    assert parse_failed == ReloadOutcome.Failed
+    assert s.has_error
+    assert s.diagram.text == original
+    assert std.sys.Fs.read_text(diagram_path)? == original
+    assert std.sys.Fs.read_text(layout_path)? == sidecar_text
+    assert std.sys.Fs.list(root)?.len() == 2u64
+
+    let read_failed = apply_source(mut s, .None)
+    assert read_failed == ReloadOutcome.Failed
+    assert s.has_error
+    assert std.sys.Fs.read_text(diagram_path)? == original
+    assert std.sys.Fs.read_text(layout_path)? == sidecar_text
+    assert std.sys.Fs.list(root)?.len() == 2u64
+
+    let fixed = "@startuml\nclass A as a {\n  +x: int\n}\nclass B as b {\n}\na --> b\n@enduml\n"
+    let recovered = apply_source(mut s, .Some(fixed.clone()))
+    assert recovered == ReloadOutcome.Recovered
+    assert !s.has_error
+    assert s.diagram.text == fixed
+    let ix = state_test_find_node(s.diagram.layout, "a")
+    assert ix < s.diagram.layout.nodes.len()
+    assert s.diagram.layout.nodes[ix].rect.x == 444.5
+    assert s.diagram.layout.nodes[ix].rect.y == 222.25
+    assert std.sys.Fs.read_text(diagram_path)? == original
+    assert std.sys.Fs.read_text(layout_path)? == sidecar_text
+    assert std.sys.Fs.list(root)?.len() == 2u64
+}

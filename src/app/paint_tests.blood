@@ -58,6 +58,7 @@ struct PaintTestCapture {
     presented: u64 = 0u64,
     marks: Vec<PaintTestMark> = [],
     texts: Vec<PaintTestText> = [],
+    retained_texts: u64 = 0u64,
     strokes: Vec<PaintTestStroke> = [],
     tris: Vec<PaintTestTri> = [],
 }
@@ -66,7 +67,7 @@ impl ui.engine.Backend for PaintTestCapture {
     fn present(
         mut sh: PaintTestCapture,
         decl: ui.engine.Decl,
-        _shown: ui.engine.Shown,
+        shown: ui.engine.Shown,
         _out: ui.engine.Projected,
         _kind: ui.engine.FrameKind,
     ) {
@@ -99,6 +100,17 @@ impl ui.engine.Backend for PaintTestCapture {
                 green: t.rgb[1u64],
                 blue: t.rgb[2u64],
             })
+        }
+
+        sh.retained_texts = 0u64
+        for i in 0..decl.kind.len() {
+            if decl.kind[i] == ui.engine.Kind.Text && decl.text_len[i] > 0u32
+                && i < shown.presented.len() {
+                let r = shown.presented[i]
+                if r.w > 0.0 && r.h > 0.0 {
+                    sh.retained_texts += 1u64
+                }
+            }
         }
 
         sh.strokes.clear()
@@ -224,10 +236,14 @@ priv fn paint_test_tri_same(a: PaintTestTri, b: PaintTestTri) -> bool {
         && paint_test_f32_array_same(a.ink, b.ink)
 }
 
+priv fn paint_test_text_total(c: PaintTestCapture) -> u64 {
+    c.texts.len() + c.retained_texts
+}
+
 priv fn paint_test_same(a: PaintTestCapture, b: PaintTestCapture) -> bool {
     if a.presented != b.presented || a.marks.len() != b.marks.len()
-        || a.texts.len() != b.texts.len() || a.strokes.len() != b.strokes.len()
-        || a.tris.len() != b.tris.len() {
+        || a.texts.len() != b.texts.len() || a.retained_texts != b.retained_texts
+        || a.strokes.len() != b.strokes.len() || a.tris.len() != b.tris.len() {
         return false
     }
     for i in 0..a.marks.len() {
@@ -583,4 +599,63 @@ test "draw reflects connector hover and selection state" {
     assert !paint_test_same(base, hovered)
     assert !paint_test_same(base, selected)
     assert !paint_test_same(hovered, selected)
+}
+
+// ---- Error-state status panel ----
+
+priv fn paint_test_status_state(move lines: Vec<str>, has_error: bool) -> AppState {
+    let s = paint_test_state(
+        Viewport.identity(),
+        HitTarget.None,
+        HitTarget.None,
+    )
+    if has_error {
+        s.status = "1 error(s), 0 warning(s)  -  keeping the last good render"
+        s.has_error = true
+    }
+    s.status_lines = lines
+    s
+}
+
+test "draw renders the status panel lines when status_lines is non-empty and keeps the diagram" {
+    let base = paint_test_capture(paint_test_state(
+        Viewport.identity(),
+        HitTarget.None,
+        HitTarget.None,
+    ))
+    assert base.marks.len() > 0u64
+    assert base.strokes.len() > 0u64
+
+    let one_lines: Vec<str> = []
+    one_lines.push("line 2: unclosed element block")
+    let one = paint_test_capture(paint_test_status_state(move one_lines, true))
+    assert one.presented == 1u64
+    assert paint_test_text_total(one) == paint_test_text_total(base) + 1u64
+    assert one.strokes.len() == base.strokes.len()
+    assert one.marks.len() >= base.marks.len()
+
+    // The panel is hidden when status_lines is empty, even while has_error is set.
+    let empty_lines: Vec<str> = []
+    let hidden = paint_test_capture(paint_test_status_state(move empty_lines, true))
+    assert paint_test_text_total(hidden) == paint_test_text_total(base)
+    assert hidden.strokes.len() == base.strokes.len()
+    assert hidden.marks.len() == base.marks.len()
+}
+
+test "draw paints every status panel line when multiple diagnostic lines exist" {
+    let base = paint_test_capture(paint_test_state(
+        Viewport.identity(),
+        HitTarget.None,
+        HitTarget.None,
+    ))
+
+    let lines: Vec<str> = []
+    lines.push("line 2: unclosed element block")
+    lines.push("missing @enduml")
+    lines.push("... 2 more")
+    let multi = paint_test_capture(paint_test_status_state(move lines, true))
+    assert multi.presented == 1u64
+    assert paint_test_text_total(multi) == paint_test_text_total(base) + 3u64
+    assert multi.strokes.len() == base.strokes.len()
+    assert multi.marks.len() >= base.marks.len()
 }

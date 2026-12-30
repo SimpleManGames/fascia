@@ -123,11 +123,19 @@ pub fn WatchState.take_change(mut s: WatchState, text: str, now_ms: u64) -> Opti
         return .None
     }
     let h = content_hash(text)
-    let suppressed = hash_matches(h, s.self_hash) || hash_matches(h, s.last_hash)
+    let matches_self = hash_matches(h, s.self_hash)
+    let suppressed = matches_self || hash_matches(h, s.last_hash)
     s.last_event_ms = .None
     if suppressed {
+        if matches_self {
+            // The app's own write has been observed; drop its hash so it cannot
+            // suppress a later external write back to the same content.
+            s.self_hash = .None
+        }
         return .None
     }
+    // Accepting different content supersedes any pending self-write hash.
+    s.self_hash = .None
     s.last_hash = .Some(h)
     .Some(text.clone())
 }

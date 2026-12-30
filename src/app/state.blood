@@ -62,6 +62,10 @@ pub struct AppState {
     pub status_lines: Vec<str> = [],
     /// True when the most recent reload attempt failed (read or parse error).
     pub has_error: bool = false,
+    /// Outstanding source-failure status kept while a watcher error is shown.
+    pub failed_status: str = "",
+    /// Outstanding source-failure diagnostics kept while a watcher error is shown.
+    pub failed_lines: Vec<str> = [],
 }
 
 /// Apply a message to the view state and collect any runner commands.
@@ -203,10 +207,12 @@ pub fn apply_source(mut s: AppState, source: Option<str>) -> ReloadOutcome needs
         .None => {
             let msg = "read failed  -  keeping the last good render"
             s.has_error = true
+            s.failed_status = msg.clone()
             s.status = msg.clone()
             let lines: Vec<str> = []
             lines.push(msg)
-            s.status_lines = lines
+            s.status_lines = lines.clone()
+            s.failed_lines = lines
             .Failed
         }
         .Some(text) => {
@@ -221,21 +227,28 @@ pub fn apply_source(mut s: AppState, source: Option<str>) -> ReloadOutcome needs
                     }
                 }
                 s.has_error = true
-                s.status_lines = diagnostics_lines(doc)
-                s.status = "$errors error(s), $warnings warning(s)  -  keeping the last good render"
+                s.failed_status = "$errors error(s), $warnings warning(s)  -  keeping the last good render"
+                s.status = s.failed_status.clone()
+                let diag_lines = diagnostics_lines(doc)
+                s.status_lines = diag_lines.clone()
+                s.failed_lines = diag_lines
                 .Failed
             } else {
                 let was_error = s.has_error
-                if text != s.diagram.text || was_error {
+                let changed = text != s.diagram.text || was_error
+                if changed {
                     let next = fascia.io.parse_diagram_at(s.path, text)
                     s.diagram = move next
-                    s.has_error = false
-                    s.status_lines = diagnostics_lines(s.diagram.doc)
+                }
+                s.has_error = fascia.core.ir.Document.has_errors(s.diagram.doc)
+                s.status_lines = diagnostics_lines(s.diagram.doc)
+                s.failed_status = ""
+                let no_failed: Vec<str> = []
+                s.failed_lines = no_failed
+                if changed {
                     s.status = status_line(s.diagram.doc, s.diagram.text)
                     if was_error { .Recovered } else { .Updated }
                 } else {
-                    s.has_error = false
-                    s.status_lines = diagnostics_lines(s.diagram.doc)
                     .Unchanged
                 }
             }
@@ -253,8 +266,9 @@ pub fn shell(_s: AppState, mut sh: ui.app.Shell<u64, Msg>) {
 
 /// Drain watcher events without blocking; when a debounced external change
 /// delivers new text, parse/layout it and replace the displayed diagram.
-/// Watcher errors keep the last good render and report the problem in the
-/// status line until the watcher recovers.
+/// Watcher and parse/read errors keep the last good render and report the
+/// problem in the status line and status panel until the file recovers or the
+/// watcher heals.
 pub fn poll_reload(
     mut s: AppState,
     mut w: watch.Watch,
@@ -265,9 +279,13 @@ pub fn poll_reload(
     if poll.error {
         s.has_error = true
         s.status = poll.status.clone()
-        let lines: Vec<str> = []
-        lines.push(poll.status.clone())
-        s.status_lines = lines
+        if s.failed_status.len() > 0u64 {
+            s.status_lines = s.failed_lines.clone()
+        } else {
+            let lines: Vec<str> = []
+            lines.push(poll.status.clone())
+            s.status_lines = lines
+        }
         return
     }
     let had_watch_error = s.status.starts_with("watch error: ")
@@ -277,9 +295,15 @@ pub fn poll_reload(
         }
         .None => {
             if had_watch_error {
-                s.has_error = false
-                s.status_lines = diagnostics_lines(s.diagram.doc)
-                s.status = status_line(s.diagram.doc, s.diagram.text)
+                if s.failed_status.len() > 0u64 {
+                    s.has_error = true
+                    s.status = s.failed_status.clone()
+                    s.status_lines = s.failed_lines.clone()
+                } else {
+                    s.has_error = fascia.core.ir.Document.has_errors(s.diagram.doc)
+                    s.status_lines = diagnostics_lines(s.diagram.doc)
+                    s.status = status_line(s.diagram.doc, s.diagram.text)
+                }
             }
         }
     }

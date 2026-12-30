@@ -1,0 +1,344 @@
+namespace fascia.core.sidecars
+
+// Tests for the versioned `.layout.json` sidecar seam: path naming, collection
+// mutation, canonical JSON encode/decode, atomic file IO, pruning and saving.
+
+priv fn t21_layout_ok(res: Result<LayoutSidecar, SidecarError>) -> LayoutSidecar {
+    match res {
+        .Ok(s) => s.clone(),
+        .Err(_) => {
+            assert false
+            LayoutSidecar.new()
+        },
+    }
+}
+
+priv fn t21_layout_err(res: Result<LayoutSidecar, SidecarError>) -> SidecarError {
+    match res {
+        .Ok(_) => {
+            assert false
+            SidecarError.Malformed
+        },
+        .Err(e) => e,
+    }
+}
+
+priv fn t21_point_is(
+    opt: Option<fascia.core.layout.Point>,
+    want: fascia.core.layout.Point,
+) -> bool {
+    match opt {
+        .Some(p) => p == want,
+        .None => false,
+    }
+}
+
+priv fn t21_expect_f64(opt: Option<f64>, want: f64) {
+    match opt {
+        .Some(v) => assert v == want,
+        .None => assert false,
+    }
+}
+
+test "layout_path maps .puml peers preserving separators and appends for no suffix" {
+    assert layout_path("docs/architecture/feature/login.puml") == "docs/architecture/feature/login.layout.json"
+    assert layout_path("C:\\work\\fascia\\examples\\skeleton.puml") == "C:\\work\\fascia\\examples\\skeleton.layout.json"
+    assert layout_path("/tmp/a/b.puml") == "/tmp/a/b.layout.json"
+    assert layout_path("diagram.puml") == "diagram.layout.json"
+    assert layout_path("diagram") == "diagram.layout.json"
+    assert layout_path("dir/diagram") == "dir/diagram.layout.json"
+    assert layout_path("dir\\diagram") == "dir\\diagram.layout.json"
+    assert layout_path("diagram.v1.puml") == "diagram.v1.layout.json"
+    assert layout_path("path with spaces/my diagram.puml") == "path with spaces/my diagram.layout.json"
+}
+
+test "layout sidecar stores gets removes and counts pins" {
+    let s = LayoutSidecar.new()
+    assert s.version == LAYOUT_VERSION
+    assert s.version == 1u64
+    assert s.len() == 0u64
+    assert s.get("alpha").is_none()
+
+    let alpha = fascia.core.layout.Point { x: 12.5, y: 34.25 }
+    s.set("alpha", alpha)
+    assert s.len() == 1u64
+    assert t21_point_is(s.get("alpha"), alpha)
+
+    let beta = fascia.core.layout.Point { x: 200.75, y: 90.5 }
+    s.set("beta", beta)
+    assert s.len() == 2u64
+    assert t21_point_is(s.get("beta"), beta)
+
+    let moved = fascia.core.layout.Point { x: -4.5, y: 0.25 }
+    s.set("alpha", moved)
+    assert s.len() == 2u64
+    assert t21_point_is(s.get("alpha"), moved)
+
+    assert s.remove("alpha")
+    assert s.len() == 1u64
+    assert s.get("alpha").is_none()
+    assert !s.remove("alpha")
+    assert s.len() == 1u64
+
+    assert s.remove("beta")
+    assert s.len() == 0u64
+    assert !s.remove("beta")
+}
+
+test "encode_layout is deterministic canonical JSON and decodes back exactly" {
+    let a = LayoutSidecar.new()
+    a.set("zeta", fascia.core.layout.Point { x: 300.5, y: 40.25 })
+    a.set("alpha", fascia.core.layout.Point { x: 12.5, y: 88.75 })
+    a.set("middle", fascia.core.layout.Point { x: 0.0, y: -6.5 })
+
+    let b = LayoutSidecar.new()
+    b.set("middle", fascia.core.layout.Point { x: 0.0, y: -6.5 })
+    b.set("alpha", fascia.core.layout.Point { x: 12.5, y: 88.75 })
+    b.set("zeta", fascia.core.layout.Point { x: 300.5, y: 40.25 })
+
+    let enc_a = encode_layout(a)
+    let enc_b = encode_layout(b)
+    assert enc_a == enc_b
+    assert enc_a.starts_with("{")
+    assert enc_a.ends_with("\n")
+    assert !enc_a.contains("\r")
+
+    let root = std.json.Value.parse(enc_a)?
+    assert root.is_object()
+    assert root.get("version")?.as_u64() == .Some(1u64)
+    let positions = root.get("positions")?
+    assert positions.is_object()
+    assert positions.len() == 3u64
+    let pz = positions.get("zeta")?
+    assert pz.is_object()
+    t21_expect_f64(pz.get("x")?.as_f64(), 300.5)
+    t21_expect_f64(pz.get("y")?.as_f64(), 40.25)
+    let pa = positions.get("alpha")?
+    t21_expect_f64(pa.get("x")?.as_f64(), 12.5)
+    t21_expect_f64(pa.get("y")?.as_f64(), 88.75)
+    let pm = positions.get("middle")?
+    t21_expect_f64(pm.get("x")?.as_f64(), 0.0)
+    t21_expect_f64(pm.get("y")?.as_f64(), -6.5)
+
+    let decoded = t21_layout_ok(decode_layout(enc_a))
+    assert decoded.version == 1u64
+    assert decoded.len() == 3u64
+    assert t21_point_is(decoded.get("zeta"), fascia.core.layout.Point { x: 300.5, y: 40.25 })
+    assert t21_point_is(decoded.get("alpha"), fascia.core.layout.Point { x: 12.5, y: 88.75 })
+    assert t21_point_is(decoded.get("middle"), fascia.core.layout.Point { x: 0.0, y: -6.5 })
+    assert encode_layout(decoded) == enc_a
+
+    let empty = encode_layout(LayoutSidecar.new())
+    assert empty.ends_with("\n")
+    let empty_root = std.json.Value.parse(empty)?
+    assert empty_root.get("version")?.as_u64() == .Some(1u64)
+    assert empty_root.get("positions")?.len() == 0u64
+}
+
+test "decode_layout ignores unknown fields in the schema" {
+    let text = "{\"version\":1,\"future\":{\"a\":[1,2,3]},\"positions\":{\"alpha\":{\"x\":1.5,\"y\":2.5,\"name\":\"Alpha\"},\"zeta\":{\"x\":3.5,\"y\":4.5}},\"trailing\":null}\n"
+    let s = t21_layout_ok(decode_layout(text))
+    assert s.version == 1u64
+    assert s.len() == 2u64
+    assert t21_point_is(s.get("alpha"), fascia.core.layout.Point { x: 1.5, y: 2.5 })
+    assert t21_point_is(s.get("zeta"), fascia.core.layout.Point { x: 3.5, y: 4.5 })
+}
+
+test "decode_layout refuses unknown versions with UnsupportedVersion" {
+    let v2 = t21_layout_err(decode_layout("{\"version\":2,\"positions\":{}}\n"))
+    assert v2 == SidecarError.UnsupportedVersion
+    let v2_extra = t21_layout_err(decode_layout("{\"version\":2,\"unknown\":true,\"positions\":{\"a\":{\"x\":1,\"y\":2}}}"))
+    assert v2_extra == SidecarError.UnsupportedVersion
+    let v0 = t21_layout_err(decode_layout("{\"version\":0,\"positions\":{}}"))
+    assert v0 == SidecarError.UnsupportedVersion
+    let v99 = t21_layout_err(decode_layout("{\"version\":99,\"positions\":{}}"))
+    assert v99 == SidecarError.UnsupportedVersion
+}
+
+test "decode_layout refuses malformed JSON and schema shapes with Malformed" {
+    let cases = [
+        "",
+        "not json",
+        "{",
+        "{}",
+        "{\"version\":1}",
+        "{\"version\":1,\"positions\":[]}",
+        "{\"version\":1,\"positions\":{\"a\":{\"x\":1}}}",
+        "{\"version\":1,\"positions\":{\"a\":{\"y\":2}}}",
+        "{\"version\":1,\"positions\":{\"a\":{\"x\":\"bad\",\"y\":2}}}",
+        "{\"version\":1,\"positions\":{\"a\":{\"x\":1,\"y\":null}}}",
+        "{\"version\":1,\"positions\":{\"a\":42}}",
+        "{\"version\":\"1\",\"positions\":{}}",
+        "{\"version\":1,\"positions\":{\"a\":{\"x\":1,\"y\":2}}} trailing",
+    ]
+    for case in cases {
+        let err = t21_layout_err(decode_layout(case))
+        assert err == SidecarError.Malformed
+    }
+}
+
+test "prune removes pins whose element id is absent from the document" {
+    let doc = fascia.core.plantuml.parse_document("@startuml\nclass A as a {\n}\nclass Plain {\n}\n@enduml\n")
+    assert doc.diagnostics.len() == 0u64
+
+    let s = LayoutSidecar.new()
+    s.set("a", fascia.core.layout.Point { x: 1.5, y: 2.5 })
+    s.set("class:Plain", fascia.core.layout.Point { x: 3.5, y: 4.5 })
+    s.set("stale", fascia.core.layout.Point { x: 5.5, y: 6.5 })
+    s.set("also_stale", fascia.core.layout.Point { x: 7.5, y: 8.5 })
+
+    let removed = s.prune(doc)
+    assert removed == 2u64
+    assert s.len() == 2u64
+    assert s.get("stale").is_none()
+    assert s.get("also_stale").is_none()
+    assert t21_point_is(s.get("a"), fascia.core.layout.Point { x: 1.5, y: 2.5 })
+    assert t21_point_is(s.get("class:Plain"), fascia.core.layout.Point { x: 3.5, y: 4.5 })
+
+    assert s.prune(doc) == 0u64
+    assert s.len() == 2u64
+
+    let empty_doc = fascia.core.plantuml.parse_document("@startuml\n@enduml\n")
+    assert s.prune(empty_doc) == 2u64
+    assert s.len() == 0u64
+}
+
+test "layout sidecar file round-trip overwrites atomically with no leftover temp files" provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("fascia-sidecars-file")?
+    defer tmp.close() ?? ()
+    let root: str = tmp.path().clone()
+    let layout_file: str = std.path.join(root, "diagram.layout.json")
+
+    let first = LayoutSidecar.new()
+    first.set("alpha", fascia.core.layout.Point { x: 120.5, y: 80.25 })
+    first.set("beta", fascia.core.layout.Point { x: 300.0, y: 40.0 })
+    assert write_layout_file(layout_file, first).is_ok()
+
+    let entries = std.sys.Fs.list(root)?
+    assert entries.len() == 1u64
+    let on_disk = std.sys.Fs.read_text(layout_file)?
+    assert on_disk == encode_layout(first)
+    assert on_disk.ends_with("\n")
+
+    let read_back = t21_layout_ok(read_layout_file(layout_file))
+    assert read_back.len() == 2u64
+    assert t21_point_is(read_back.get("alpha"), fascia.core.layout.Point { x: 120.5, y: 80.25 })
+    assert t21_point_is(read_back.get("beta"), fascia.core.layout.Point { x: 300.0, y: 40.0 })
+
+    let second = LayoutSidecar.new()
+    second.set("beta", fascia.core.layout.Point { x: 55.5, y: 66.25 })
+    assert write_layout_file(layout_file, second).is_ok()
+
+    let entries_after = std.sys.Fs.list(root)?
+    assert entries_after.len() == 1u64
+    let reloaded = t21_layout_ok(read_layout_file(layout_file))
+    assert reloaded.len() == 1u64
+    assert reloaded.get("alpha").is_none()
+    assert t21_point_is(reloaded.get("beta"), fascia.core.layout.Point { x: 55.5, y: 66.25 })
+    assert std.sys.Fs.read_text(layout_file)? == encode_layout(second)
+}
+
+test "read_layout_for returns empty for a missing sidecar and propagates other errors" provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("fascia-sidecars-read")?
+    defer tmp.close() ?? ()
+    let root: str = tmp.path().clone()
+    let diagram: str = std.path.join(root, "diagram.puml")
+    let layout_file: str = std.path.join(root, "diagram.layout.json")
+
+    let missing = t21_layout_ok(read_layout_for(diagram))
+    assert missing.version == 1u64
+    assert missing.len() == 0u64
+
+    let missing_file = t21_layout_err(read_layout_file(layout_file))
+    assert missing_file == SidecarError.Missing
+
+    std.sys.write_text(layout_file, "{not json")?
+    let malformed = t21_layout_err(read_layout_for(diagram))
+    assert malformed == SidecarError.Malformed
+
+    std.sys.write_text(layout_file, "{\"version\":2,\"positions\":{}}\n")?
+    let unsupported = t21_layout_err(read_layout_for(diagram))
+    assert unsupported == SidecarError.UnsupportedVersion
+
+    std.sys.write_text(layout_file, "{\"version\":1,\"positions\":{\"a\":{\"x\":1.5,\"y\":2.5}}}\n")?
+    let good = t21_layout_ok(read_layout_for(diagram))
+    assert good.version == 1u64
+    assert good.len() == 1u64
+    assert t21_point_is(good.get("a"), fascia.core.layout.Point { x: 1.5, y: 2.5 })
+}
+
+test "write_layout_for writes the peer layout sidecar atomically" provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("fascia-sidecars-write-for")?
+    defer tmp.close() ?? ()
+    let root: str = tmp.path().clone()
+    let diagram: str = std.path.join(root, "feature.puml")
+    let expected_file: str = std.path.join(root, "feature.layout.json")
+
+    let first = LayoutSidecar.new()
+    first.set("alpha", fascia.core.layout.Point { x: 10.25, y: 20.75 })
+    assert write_layout_for(diagram, first).is_ok()
+
+    let entries = std.sys.Fs.list(root)?
+    assert entries.len() == 1u64
+    assert std.sys.Fs.read_text(expected_file)? == encode_layout(first)
+    let read_back = t21_layout_ok(read_layout_for(diagram))
+    assert read_back.len() == 1u64
+    assert t21_point_is(read_back.get("alpha"), fascia.core.layout.Point { x: 10.25, y: 20.75 })
+
+    let second = LayoutSidecar.new()
+    second.set("beta", fascia.core.layout.Point { x: 30.5, y: 40.25 })
+    assert write_layout_for(diagram, second).is_ok()
+    let entries_after = std.sys.Fs.list(root)?
+    assert entries_after.len() == 1u64
+    assert std.sys.Fs.read_text(expected_file)? == encode_layout(second)
+}
+
+test "save_pruned_layout drops stale pins writes atomically and returns removed count" provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("fascia-sidecars-prune-save")?
+    defer tmp.close() ?? ()
+    let root: str = tmp.path().clone()
+    let diagram: str = std.path.join(root, "diagram.puml")
+    let layout_file: str = std.path.join(root, "diagram.layout.json")
+    let doc = fascia.core.plantuml.parse_document("@startuml\nclass A as a {\n}\nclass Plain {\n}\n@enduml\n")
+    assert doc.diagnostics.len() == 0u64
+
+    let s = LayoutSidecar.new()
+    s.set("a", fascia.core.layout.Point { x: 10.5, y: 20.25 })
+    s.set("class:Plain", fascia.core.layout.Point { x: 30.5, y: 40.75 })
+    s.set("stale", fascia.core.layout.Point { x: 50.5, y: 60.25 })
+
+    let removed = match save_pruned_layout(diagram, mut s, doc) {
+        .Ok(n) => n,
+        .Err(_) => {
+            assert false
+            0u64
+        },
+    }
+    assert removed == 1u64
+
+    let entries = std.sys.Fs.list(root)?
+    assert entries.len() == 1u64
+    let saved = t21_layout_ok(read_layout_file(layout_file))
+    assert saved.len() == 2u64
+    assert saved.get("stale").is_none()
+    assert t21_point_is(saved.get("a"), fascia.core.layout.Point { x: 10.5, y: 20.25 })
+    assert t21_point_is(saved.get("class:Plain"), fascia.core.layout.Point { x: 30.5, y: 40.75 })
+
+    let from_for = t21_layout_ok(read_layout_for(diagram))
+    assert from_for.len() == 2u64
+    assert t21_point_is(from_for.get("a"), fascia.core.layout.Point { x: 10.5, y: 20.25 })
+
+    let empty_doc = fascia.core.plantuml.parse_document("@startuml\n@enduml\n")
+    let removed_all = match save_pruned_layout(diagram, mut saved, empty_doc) {
+        .Ok(n) => n,
+        .Err(_) => {
+            assert false
+            0u64
+        },
+    }
+    assert removed_all == 2u64
+    let entries_after = std.sys.Fs.list(root)?
+    assert entries_after.len() == 1u64
+    let emptied = t21_layout_ok(read_layout_for(diagram))
+    assert emptied.len() == 0u64
+}

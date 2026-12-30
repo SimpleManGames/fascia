@@ -517,3 +517,152 @@ test "poll_watch reports root loss as an error and recovers when the root return
         assert settled.status.len() == 0u64
     }
 }
+
+priv fn t21_same_layout(
+    a: fascia.core.layout.Layout,
+    b: fascia.core.layout.Layout,
+) -> bool {
+    if a.bounds != b.bounds {
+        return false
+    }
+    if a.nodes.len() != b.nodes.len() {
+        return false
+    }
+    if a.edges.len() != b.edges.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.nodes.len() {
+        if a.nodes[i].id != b.nodes[i].id {
+            return false
+        }
+        if a.nodes[i].rect != b.nodes[i].rect {
+            return false
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < a.edges.len() {
+        if a.edges[j].from_ix != b.edges[j].from_ix {
+            return false
+        }
+        if a.edges[j].to_ix != b.edges[j].to_ix {
+            return false
+        }
+        if a.edges[j].from != b.edges[j].from {
+            return false
+        }
+        if a.edges[j].to != b.edges[j].to {
+            return false
+        }
+        j += 1u64
+    }
+    true
+}
+
+priv fn t21_find_node(l: fascia.core.layout.Layout, id: str) -> u64 {
+    let i: u64 = 0u64
+    while i < l.nodes.len() {
+        if l.nodes[i].id == id {
+            return i
+        }
+        i += 1u64
+    }
+    l.nodes.len()
+}
+
+test "parse_diagram_at applies layout sidecar pins from disk" provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("fascia-parse-pins")?
+    defer tmp.close() ?? ()
+    let root: str = tmp.path().clone()
+    let diagram: str = std.path.join(root, "feature.puml")
+    let layout_file: str = std.path.join(root, "feature.layout.json")
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\na --> b\n@enduml\n"
+    std.sys.write_text(layout_file, "{\"version\":1,\"positions\":{\"a\":{\"x\":444.5,\"y\":222.25}}}\n")?
+
+    let d = parse_diagram_at(diagram, text)
+    assert d.text == text
+    assert d.layout.nodes.len() == 2u64
+    assert d.layout.edges.len() == 1u64
+    let ix = t21_find_node(d.layout, "a")
+    assert ix < d.layout.nodes.len()
+    assert d.layout.nodes[ix].rect.x == 444.5
+    assert d.layout.nodes[ix].rect.y == 222.25
+}
+
+test "load_diagram applies layout sidecar pins from disk" provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("fascia-load-pins")?
+    defer tmp.close() ?? ()
+    let root: str = tmp.path().clone()
+    let diagram: str = std.path.join(root, "feature.puml")
+    let layout_file: str = std.path.join(root, "feature.layout.json")
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\na --> b\n@enduml\n"
+    std.sys.write_text(diagram, text)?
+    std.sys.write_text(layout_file, "{\"version\":1,\"positions\":{\"b\":{\"x\":75.5,\"y\":90.25}}}\n")?
+
+    let loaded = match load_diagram(diagram) {
+        .Some(d) => d,
+        .None => {
+            assert false
+            parse_diagram(text)
+        },
+    }
+    assert loaded.text == text
+    assert loaded.layout.nodes.len() == 2u64
+    let ix = t21_find_node(loaded.layout, "b")
+    assert ix < loaded.layout.nodes.len()
+    assert loaded.layout.nodes[ix].rect.x == 75.5
+    assert loaded.layout.nodes[ix].rect.y == 90.25
+}
+
+test "parse_diagram_at and load_diagram fall back to auto layout on missing malformed or unsupported sidecars" provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("fascia-pins-fallback")?
+    defer tmp.close() ?? ()
+    let root: str = tmp.path().clone()
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\na --> b\n@enduml\n"
+    let auto_d = parse_diagram(text)
+
+    let missing_diagram: str = std.path.join(root, "missing.puml")
+    let d_missing = parse_diagram_at(missing_diagram, text)
+    assert t21_same_layout(d_missing.layout, auto_d.layout)
+
+    let malformed_diagram: str = std.path.join(root, "malformed.puml")
+    std.sys.write_text(std.path.join(root, "malformed.layout.json"), "{not json")?
+    let d_malformed = parse_diagram_at(malformed_diagram, text)
+    assert t21_same_layout(d_malformed.layout, auto_d.layout)
+
+    let version2_diagram: str = std.path.join(root, "v2.puml")
+    std.sys.write_text(std.path.join(root, "v2.layout.json"), "{\"version\":2,\"positions\":{\"a\":{\"x\":900.5,\"y\":800.25}}}\n")?
+    let d_v2 = parse_diagram_at(version2_diagram, text)
+    assert t21_same_layout(d_v2.layout, auto_d.layout)
+
+    std.sys.write_text(missing_diagram, text)?
+    let l_missing = match load_diagram(missing_diagram) {
+        .Some(d) => d,
+        .None => {
+            assert false
+            parse_diagram(text)
+        },
+    }
+    assert t21_same_layout(l_missing.layout, auto_d.layout)
+
+    std.sys.write_text(malformed_diagram, text)?
+    let l_malformed = match load_diagram(malformed_diagram) {
+        .Some(d) => d,
+        .None => {
+            assert false
+            parse_diagram(text)
+        },
+    }
+    assert t21_same_layout(l_malformed.layout, auto_d.layout)
+
+    std.sys.write_text(version2_diagram, text)?
+    let l_v2 = match load_diagram(version2_diagram) {
+        .Some(d) => d,
+        .None => {
+            assert false
+            parse_diagram(text)
+        },
+    }
+    assert t21_same_layout(l_v2.layout, auto_d.layout)
+}

@@ -1103,6 +1103,165 @@ priv fn reorder_layer(
     }
 }
 
+priv fn rects_overlap_strict(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+priv fn rect_clear_of_placed(r: Rect, placed: Vec<Rect>) -> bool {
+    for p in placed {
+        if rects_overlap_strict(r, p) {
+            return false
+        }
+    }
+    true
+}
+
+/// Clip each edge to the borders of its endpoint boxes, route it around
+/// non-endpoint nodes, and place its measured label/multiplicity boxes.
+priv fn finalize_layout_edges(mut edges: Vec<Edge>, nodes: Vec<NodeBox>) {
+    for e in mut edges {
+        let a = nodes[e.from_ix].rect
+        let b = nodes[e.to_ix].rect
+        let ca = Rect.center(a)
+        let cb = Rect.center(b)
+        e.from = border_point(a, ca, cb)
+        e.to = border_point(b, cb, ca)
+        e.route = pick_route(e.from, e.to, a, b, nodes)
+
+        let label = fascia.core.ir.clone_opt_str(e.label)
+        match label {
+            .Some(text) => {
+                let (w, h) = text_box_size(text, LABEL_FONT_SIZE, .Medium, 4.0, 3.0)
+                e.label_rect = .Some(place_box_along_route(w, h, e.route, nodes))
+            }
+            .None => e.label_rect = .None,
+        }
+
+        let from_card = fascia.core.ir.clone_opt_str(e.from_card)
+        match from_card {
+            .Some(text) => {
+                let rect = place_endpoint_box(
+                    text,
+                    CARD_FONT_SIZE,
+                    .Regular,
+                    e.from,
+                    a,
+                    nodes,
+                )
+                e.from_card_rect = .Some(rect)
+            }
+            .None => e.from_card_rect = .None,
+        }
+
+        let to_card = fascia.core.ir.clone_opt_str(e.to_card)
+        match to_card {
+            .Some(text) => {
+                let rect = place_endpoint_box(
+                    text,
+                    CARD_FONT_SIZE,
+                    .Regular,
+                    e.to,
+                    b,
+                    nodes,
+                )
+                e.to_card_rect = .Some(rect)
+            }
+            .None => e.to_card_rect = .None,
+        }
+    }
+}
+
+/// Lay out `doc` with pinned top-left positions from `pins` (keyed by element ID).
+/// Pinned nodes keep exact x/y; unpinned nodes auto-place deterministically around
+/// pinned ones without overlap; bounds enclose all nodes.
+pub fn auto_layout_pinned(
+    doc: fascia.core.ir.Document,
+    pins: Map<str, Point>,
+) -> Layout {
+    let base = auto_layout(doc)
+    let has_pins = false
+    for node in base.nodes {
+        if pins.lookup(node.id).is_some() {
+            has_pins = true
+        }
+    }
+    if !has_pins {
+        return base
+    }
+
+    let Layout { nodes, edges, bounds: _ } = base
+    let placed: Vec<Rect> = []
+    let n = nodes.len()
+
+    // Pin nodes first so unpinned placement sees every fixed box, regardless of
+    // document order.
+    let i: u64 = 0u64
+    while i < n {
+        let pin = pins.lookup(nodes[i].id)
+        match pin {
+            .Some(p) => {
+                nodes[i].rect.x = p.x
+                nodes[i].rect.y = p.y
+                placed.push(nodes[i].rect)
+            }
+            .None => {}
+        }
+        i += 1u64
+    }
+
+    // Unpinned nodes keep their auto-layout slot when free; collisions fall to a
+    // deterministic row below all placed boxes.
+    let j: u64 = 0u64
+    while j < n {
+        if pins.lookup(nodes[j].id).is_none() {
+            let candidate = nodes[j].rect
+            if rect_clear_of_placed(candidate, placed) {
+                placed.push(candidate)
+            } else {
+                let bottom: f64 = 0.0
+                for r in placed {
+                    if r.y + r.h > bottom {
+                        bottom = r.y + r.h
+                    }
+                }
+                let moved = Rect {
+                    x: candidate.x,
+                    y: bottom + ROW_GAP,
+                    w: candidate.w,
+                    h: candidate.h,
+                }
+                nodes[j].rect = moved
+                placed.push(moved)
+            }
+        }
+        j += 1u64
+    }
+
+    let min_x: f64 = 0.0
+    let min_y: f64 = 0.0
+    let max_x: f64 = 0.0
+    let max_y: f64 = 0.0
+    for node in nodes {
+        let r = node.rect
+        if r.x < min_x {
+            min_x = r.x
+        }
+        if r.y < min_y {
+            min_y = r.y
+        }
+        if r.x + r.w > max_x {
+            max_x = r.x + r.w
+        }
+        if r.y + r.h > max_y {
+            max_y = r.y + r.h
+        }
+    }
+    let bounds = Rect { x: min_x, y: min_y, w: max_x - min_x, h: max_y - min_y }
+
+    finalize_layout_edges(mut edges, nodes)
+    Layout { nodes, edges, bounds }
+}
+
 /// Lay out all elements in document order. Deterministic: same document in,
 /// same geometry out (no hashing, randomness or clock use).
 pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
@@ -1268,58 +1427,7 @@ pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {
     }
     let total_h = if layer_count > 0u64 { y_cursor - ROW_GAP } else { 0.0 }
 
-    // Clip each edge to the borders of its endpoint boxes, route it around
-    // non-endpoint nodes, and place its measured label/multiplicity boxes.
-    for e in mut edges {
-        let a = nodes[e.from_ix].rect
-        let b = nodes[e.to_ix].rect
-        let ca = Rect.center(a)
-        let cb = Rect.center(b)
-        e.from = border_point(a, ca, cb)
-        e.to = border_point(b, cb, ca)
-        e.route = pick_route(e.from, e.to, a, b, nodes)
-
-        let label = fascia.core.ir.clone_opt_str(e.label)
-        match label {
-            .Some(text) => {
-                let (w, h) = text_box_size(text, LABEL_FONT_SIZE, .Medium, 4.0, 3.0)
-                e.label_rect = .Some(place_box_along_route(w, h, e.route, nodes))
-            }
-            .None => e.label_rect = .None,
-        }
-
-        let from_card = fascia.core.ir.clone_opt_str(e.from_card)
-        match from_card {
-            .Some(text) => {
-                let rect = place_endpoint_box(
-                    text,
-                    CARD_FONT_SIZE,
-                    .Regular,
-                    e.from,
-                    a,
-                    nodes,
-                )
-                e.from_card_rect = .Some(rect)
-            }
-            .None => e.from_card_rect = .None,
-        }
-
-        let to_card = fascia.core.ir.clone_opt_str(e.to_card)
-        match to_card {
-            .Some(text) => {
-                let rect = place_endpoint_box(
-                    text,
-                    CARD_FONT_SIZE,
-                    .Regular,
-                    e.to,
-                    b,
-                    nodes,
-                )
-                e.to_card_rect = .Some(rect)
-            }
-            .None => e.to_card_rect = .None,
-        }
-    }
+    finalize_layout_edges(mut edges, nodes)
 
     Layout { nodes, edges, bounds: Rect { x: 0.0, y: 0.0, w: widest, h: total_h } }
 }

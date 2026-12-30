@@ -167,9 +167,31 @@ pub fn status_line(doc: fascia.core.ir.Document, source_text: str) -> str {
 /// line == 0), capped at MAX_STATUS_PANEL_LINES; overflow becomes a final
 /// `... N more` line.
 pub fn diagnostics_lines(doc: fascia.core.ir.Document) -> Vec<str> {
-    let _ = doc
+    let total = doc.diagnostics.len()
     let out: Vec<str> = []
+    if total <= MAX_STATUS_PANEL_LINES {
+        for d in doc.diagnostics {
+            out.push(diagnostic_panel_line(d))
+        }
+        return out
+    }
+    let shown = MAX_STATUS_PANEL_LINES - 1u64
+    let i: u64 = 0u64
+    while i < shown {
+        out.push(diagnostic_panel_line(doc.diagnostics[i]))
+        i += 1u64
+    }
+    let remaining = total - shown
+    out.push("... ${remaining} more")
     out
+}
+
+priv fn diagnostic_panel_line(d: fascia.core.ir.Diagnostic) -> str {
+    if d.line == 0u32 {
+        d.message.clone()
+    } else {
+        "line ${d.line}: ${d.message}"
+    }
 }
 
 /// Apply one watcher reload attempt. `source == .None` is a read failure.
@@ -177,9 +199,48 @@ pub fn diagnostics_lines(doc: fascia.core.ir.Document) -> Vec<str> {
 /// state, and never writes files; a later valid source clears the error and
 /// replaces the diagram. Returns what happened.
 pub fn apply_source(mut s: AppState, source: Option<str>) -> ReloadOutcome needs { std.sys.Fs } {
-    let _ = s
-    let _ = source
-    .Unchanged
+    match source {
+        .None => {
+            let msg = "read failed  -  keeping the last good render"
+            s.has_error = true
+            s.status = msg.clone()
+            let lines: Vec<str> = []
+            lines.push(msg)
+            s.status_lines = lines
+            .Failed
+        }
+        .Some(text) => {
+            let doc = fascia.core.plantuml.parse_document(text)
+            if fascia.core.ir.Document.has_errors(doc) {
+                let errors: u64 = 0u64
+                let warnings: u64 = 0u64
+                for d in doc.diagnostics {
+                    match d.severity {
+                        .Error => errors += 1u64,
+                        .Warning => warnings += 1u64,
+                    }
+                }
+                s.has_error = true
+                s.status_lines = diagnostics_lines(doc)
+                s.status = "$errors error(s), $warnings warning(s)  -  keeping the last good render"
+                .Failed
+            } else {
+                let was_error = s.has_error
+                if text != s.diagram.text || was_error {
+                    let next = fascia.io.parse_diagram_at(s.path, text)
+                    s.diagram = move next
+                    s.has_error = false
+                    s.status_lines = diagnostics_lines(s.diagram.doc)
+                    s.status = status_line(s.diagram.doc, s.diagram.text)
+                    if was_error { .Recovered } else { .Updated }
+                } else {
+                    s.has_error = false
+                    s.status_lines = diagnostics_lines(s.diagram.doc)
+                    .Unchanged
+                }
+            }
+        }
+    }
 }
 
 /// Shell declarations emitted each turn: one window, a 150 ms poll timer and
@@ -202,23 +263,22 @@ pub fn poll_reload(
 ) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
     let poll = fascia.io.poll_watch(mut w, mut ws, mut batch, 0u64)
     if poll.error {
+        s.has_error = true
         s.status = poll.status.clone()
+        let lines: Vec<str> = []
+        lines.push(poll.status.clone())
+        s.status_lines = lines
         return
     }
     let had_watch_error = s.status.starts_with("watch error: ")
-    let status_empty = poll.status.len() == 0u64
     match poll.text {
         .Some(text) => {
-            if text != s.diagram.text {
-                let next = fascia.io.parse_diagram(text)
-                s.diagram = move next
-                s.status = status_line(s.diagram.doc, s.diagram.text)
-            } else if had_watch_error {
-                s.status = status_line(s.diagram.doc, s.diagram.text)
-            }
+            let _ = apply_source(mut s, .Some(text))
         }
         .None => {
-            if had_watch_error && status_empty {
+            if had_watch_error {
+                s.has_error = false
+                s.status_lines = diagnostics_lines(s.diagram.doc)
                 s.status = status_line(s.diagram.doc, s.diagram.text)
             }
         }

@@ -401,6 +401,28 @@ pub fn draw(_w: u64, s: AppState, mut v: ui.View<Msg>) {
             v.text("title", "Fascia  /  ${fascia.io.base_name(s.path)}", title_style)
             v.text("status", s.status, sub_style)
         }
+        if s.status_lines.len() > 0u64 {
+            let panel_color = if s.has_error {
+                ui.Color.srgb(255u8, 123u8, 114u8, 1.0)
+            } else {
+                theme.muted
+            }
+            let panel_text_style = v.style(ui.Style {
+                color: .Some(panel_color),
+                font: ui.Font.aligned(11.5, ui.FACE_MONO, .Left),
+            })
+            let panel_style = v.style(ui.Style {
+                bg: .Some(theme.surface_alt),
+                pad: ui.Insets.xy(20.0, 8.0),
+            })
+            v.col("status-panel", ui.Box { w: .Fill, gap: 2.0, style: panel_style }) { mut v =>
+                let i: u64 = 0u64
+                for line in s.status_lines {
+                    v.text("status-line-${i}", line, panel_text_style)
+                    i += 1u64
+                }
+            }
+        }
         let scroll_style = v.style(ui.Style { bg: .Some(theme.bg) })
         v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, style: scroll_style }) { mut v =>
             let stack_box = ui.Box {

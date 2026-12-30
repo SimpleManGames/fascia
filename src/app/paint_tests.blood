@@ -659,3 +659,78 @@ test "draw paints every status panel line when multiple diagnostic lines exist" 
     assert multi.strokes.len() == base.strokes.len()
     assert multi.marks.len() >= base.marks.len()
 }
+
+// Tall vertical chain: height (not width) is the limiting axis for FitView, so
+// reserving too little height for the header and status panel clips the bottom.
+priv fn paint_test_tall_fit_state(move lines: Vec<str>) -> AppState {
+    let diagram = fascia.io.parse_diagram(
+        "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\nclass D as d {\n}\nclass E as e {\n}\nclass F as f {\n}\nclass G as g {\n}\nclass H as h {\n}\na --> b\nb --> c\nc --> d\nd --> e\ne --> f\nf --> g\ng --> h\n@enduml\n",
+    )
+    AppState {
+        path: "fit.puml",
+        diagram,
+        status: "7 error(s), 0 warning(s)  -  keeping the last good render",
+        has_error: true,
+        status_lines: lines,
+    }
+}
+
+priv fn paint_test_fit_vertical_extent(s: AppState) -> (f64, f64) {
+    let b = s.diagram.layout.bounds
+    let top = s.viewport.world_to_screen(
+        fascia.core.layout.Point { x: b.x, y: b.y },
+    ).y + DIAGRAM_PAD
+    let bottom = s.viewport.world_to_screen(
+        fascia.core.layout.Point { x: b.x, y: b.y + b.h },
+    ).y + DIAGRAM_PAD
+    (top, bottom)
+}
+
+test "FitView through the F key fits the diagram inside the scroll area with the status panel visible" {
+    // Maximum panel size: four diagnostic lines.
+    let four: Vec<str> = []
+    four.push("line 2: unclosed element block")
+    four.push("missing @enduml")
+    four.push("line 5: unsupported line preserved")
+    four.push("line 7: unknown relation")
+    let state4 = paint_test_tall_fit_state(move four)
+    assert state4.status_lines.len() == 4u64
+
+    let w4 = ui.Scene.open<Msg>(64u64, 1120.0, 760.0)
+    w4.prefer(.Instant)
+    let sh4 = ui.FakeShell {}
+    let _ = w4.step_with(state4, mut sh4, ui.OutlineText {}, paint_test_draw)
+    w4.input_with(
+        mut state4,
+        ui.Input.Key { key: ui.KeyIn.Char { ch: 102u32 }, mods: ui.Mods {} },
+        paint_test_draw,
+        paint_input_on,
+    )
+    let .Some(scroll4) = w4.rect_of(ui.key("root").child("scroll")) else { assert false; return }
+    let (top4, bottom4) = paint_test_fit_vertical_extent(state4)
+    assert state4.viewport.zoom < 1.0
+    assert top4 >= -0.5
+    assert bottom4 <= scroll4.h.to_f64() + 0.5
+
+    // Small panel: a single diagnostic line must also stay inside the scroll area.
+    let one: Vec<str> = []
+    one.push("line 2: unclosed element block")
+    let state1 = paint_test_tall_fit_state(move one)
+    assert state1.status_lines.len() == 1u64
+
+    let w1 = ui.Scene.open<Msg>(64u64, 1120.0, 760.0)
+    w1.prefer(.Instant)
+    let sh1 = ui.FakeShell {}
+    let _ = w1.step_with(state1, mut sh1, ui.OutlineText {}, paint_test_draw)
+    w1.input_with(
+        mut state1,
+        ui.Input.Key { key: ui.KeyIn.Char { ch: 102u32 }, mods: ui.Mods {} },
+        paint_test_draw,
+        paint_input_on,
+    )
+    let .Some(scroll1) = w1.rect_of(ui.key("root").child("scroll")) else { assert false; return }
+    let (top1, bottom1) = paint_test_fit_vertical_extent(state1)
+    assert state1.viewport.zoom < 1.0
+    assert top1 >= -0.5
+    assert bottom1 <= scroll1.h.to_f64() + 0.5
+}

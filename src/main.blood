@@ -31,10 +31,19 @@ pub fn main() -> u8 {
         }
         let (w, watch_state) = watch_pair
         let batch: Vec<watch.Event> = Vec.with_capacity(16u64)
+        let initial_status = fascia.app.status_line(diagram.doc, diagram.text)
+        let initial_lines = fascia.app.diagnostics_lines(diagram.doc)
+        let initial_error = fascia.core.ir.Document.has_errors(diagram.doc)
         let s = fascia.app.AppState {
             path,
-            status: fascia.app.status_line(diagram.doc, diagram.text),
+            status: initial_status,
+            status_lines: initial_lines,
+            has_error: initial_error,
             diagram,
+        }
+        if initial_error {
+            s.failed_status = s.status.clone()
+            s.failed_lines = s.status_lines.clone()
         }
 
         let r = ui.app.Runner.open<u64, fascia.app.Msg>()

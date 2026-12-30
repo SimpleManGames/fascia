@@ -22,6 +22,31 @@ fn paint_screen(v: Viewport, world_x: f64, world_y: f64) -> (f64, f64) {
     (p.x + DIAGRAM_PAD, p.y + DIAGRAM_PAD)
 }
 
+// Vertical space occupied by the diagnostic status panel: 8px top and bottom
+// padding, a 2px gap between lines, and a conservative 17px line box for the
+// 11.5pt monospace diagnostics.
+fn status_panel_reserve(lines: u64) -> f64 {
+    if lines == 0u64 {
+        0.0
+    } else {
+        let n = lines.to_f64()
+        16.0 + 2.0 * (n - 1.0) + 17.0 * n
+    }
+}
+
+// Height handed to FitView for the diagram's scroll area: the viewport minus
+// the header and, when visible, the status panel. Tiny windows fall back to the
+// full viewport height so the fit size stays positive.
+fn fit_view_height(vp_h: f32, status_lines: u64) -> f64 {
+    let h = vp_h.to_f64()
+    if vp_h > 80.0 {
+        let avail = h - 62.0 - status_panel_reserve(status_lines)
+        if avail > 0.0 { avail } else { h }
+    } else {
+        h
+    }
+}
+
 fn view_content_size(l: fascia.core.layout.Layout, v: Viewport) -> (f64, f64) {
     let a = paint_screen(v, l.bounds.x, l.bounds.y)
     let b = paint_screen(v, l.bounds.x + l.bounds.w, l.bounds.y + l.bounds.h)
@@ -381,7 +406,7 @@ pub fn draw(_w: u64, s: AppState, mut v: ui.View<Msg>) {
     let theme = Theme.dark()
     let vp_size = v.vp()
     let fit_w = vp_size.w.to_f64()
-    let fit_h = if vp_size.h > 80.0 { (vp_size.h - 60.0).to_f64() } else { vp_size.h.to_f64() }
+    let fit_h = fit_view_height(vp_size.h, s.status_lines.len())
     let root_style = v.style(ui.Style { bg: .Some(theme.bg) })
     v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root_style }) { mut v =>
         v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods {}, Msg.FitView { width: fit_w, height: fit_h })
@@ -400,6 +425,28 @@ pub fn draw(_w: u64, s: AppState, mut v: ui.View<Msg>) {
         v.col("header", ui.Box { w: .Fill, gap: 4.0, style: header_style }) { mut v =>
             v.text("title", "Fascia  /  ${fascia.io.base_name(s.path)}", title_style)
             v.text("status", s.status, sub_style)
+        }
+        if s.status_lines.len() > 0u64 {
+            let panel_color = if s.has_error {
+                ui.Color.srgb(255u8, 123u8, 114u8, 1.0)
+            } else {
+                theme.muted
+            }
+            let panel_text_style = v.style(ui.Style {
+                color: .Some(panel_color),
+                font: ui.Font.aligned(11.5, ui.FACE_MONO, .Left),
+            })
+            let panel_style = v.style(ui.Style {
+                bg: .Some(theme.surface_alt),
+                pad: ui.Insets.xy(20.0, 8.0),
+            })
+            v.col("status-panel", ui.Box { w: .Fill, gap: 2.0, style: panel_style }) { mut v =>
+                let i: u64 = 0u64
+                for line in s.status_lines {
+                    v.text("status-line-${i}", line, panel_text_style)
+                    i += 1u64
+                }
+            }
         }
         let scroll_style = v.style(ui.Style { bg: .Some(theme.bg) })
         v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, style: scroll_style }) { mut v =>

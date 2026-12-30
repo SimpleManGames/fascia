@@ -321,14 +321,19 @@ pub fn parse_diagram(text: str) -> Diagram {
 
 /// Parse text and lay it out at `path`, applying `<path>.layout.json` pins when readable.
 pub fn parse_diagram_at(path: str, text: str) -> Diagram needs { std.sys.Fs } {
-    let _ = path
-    parse_diagram(text)
+    let doc = fascia.core.plantuml.parse_document(text)
+    let sidecar = fascia.core.sidecars.read_layout_for(path)
+    let layout = match sidecar {
+        .Ok(s) => fascia.core.layout.auto_layout_pinned(doc, s.positions),
+        .Err(_) => fascia.core.layout.auto_layout(doc),
+    }
+    Diagram { text: text.clone(), doc, layout }
 }
 
 pub fn load_diagram(path: str) -> Option<Diagram> needs { std.sys.Fs } {
     let read = try_read(path)
     match read {
-        .Some(text) => .Some(parse_diagram(text)),
+        .Some(text) => .Some(parse_diagram_at(path, text)),
         .None => .None,
     }
 }

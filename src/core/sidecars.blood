@@ -30,75 +30,198 @@ pub fn LayoutSidecar.new() -> LayoutSidecar {
 }
 
 pub fn LayoutSidecar.get(s: LayoutSidecar, id: str) -> Option<fascia.core.layout.Point> {
-    let _ = s
-    let _ = id
-    .None
+    s.positions.lookup(id)
 }
 
 pub fn LayoutSidecar.set(mut s: LayoutSidecar, id: str, p: fascia.core.layout.Point) {
-    let _ = s
-    let _ = id
-    let _ = p
+    s.positions.insert(id.clone(), p)
 }
 
 pub fn LayoutSidecar.remove(mut s: LayoutSidecar, id: str) -> bool {
-    let _ = s
-    let _ = id
-    false
+    match s.positions.remove(id) {
+        .Some(_) => true,
+        .None => false,
+    }
 }
 
 pub fn LayoutSidecar.len(s: LayoutSidecar) -> u64 {
-    let _ = s
-    0u64
+    s.positions.len()
 }
 
 /// Remove entries whose ID is not an element ID in `doc`; returns count removed.
 pub fn LayoutSidecar.prune(mut s: LayoutSidecar, doc: fascia.core.ir.Document) -> u64 {
-    let _ = s
-    let _ = doc
-    0u64
+    let elements = fascia.core.ir.Document.elements(doc)
+    let stale: Vec<str> = []
+    for id in s.positions.keys_view() {
+        let found = for e in elements {
+            if e.id == id {
+                break true
+            }
+        } else {
+            false
+        }
+        if !found {
+            stale.push(id.clone())
+        }
+    }
+    let removed: u64 = 0u64
+    for id in stale {
+        if s.positions.remove(id).is_some() {
+            removed += 1u64
+        }
+    }
+    removed
 }
 
 /// `<slug>.layout.json` next to `<slug>.puml` (preserve directory/separators; append `.layout.json` if no `.puml` suffix).
 pub fn layout_path(diagram_path: str) -> str {
-    diagram_path.clone()
+    let n = diagram_path.len()
+    if n >= 5u64 && diagram_path.ends_with(".puml") {
+        let base = diagram_path[0u64..n - 5u64].clone()
+        base.push(".layout.json")
+        return base
+    }
+    let out = diagram_path.clone()
+    out.push(".layout.json")
+    out
 }
 
 /// Deterministic canonical JSON: `{"version":1,"positions":{...}}` plus trailing newline,
 /// positions sorted by ID, valid JSON numbers.
 pub fn encode_layout(s: LayoutSidecar) -> str {
-    let _ = s
-    ""
+    let ids: Vec<str> = []
+    for id in s.positions.keys_view() {
+        ids.push(id.clone())
+    }
+    ids.sort()
+
+    let out = ""
+    out.push("{\"version\":")
+    out.push(std.json.encode(s.version))
+    out.push(",\"positions\":{")
+    let first = true
+    for id in ids {
+        if !first {
+            out.push(",")
+        }
+        first = false
+        let p = match s.positions.lookup(id) {
+            .Some(point) => point,
+            .None => fascia.core.layout.Point { x: 0.0, y: 0.0 },
+        }
+        out.push(std.json.encode(id))
+        out.push(":{\"x\":")
+        out.push(std.json.encode(p.x))
+        out.push(",\"y\":")
+        out.push(std.json.encode(p.y))
+        out.push("}")
+    }
+    out.push("}}\n")
+    out
 }
 
 /// Parse JSON; ignore unknown fields; require version 1; refuse other versions with `.UnsupportedVersion`.
 pub fn decode_layout(text: str) -> Result<LayoutSidecar, SidecarError> {
-    let _ = text
-    .Err(.Malformed)
+    let root = std.json.Value.parse(text) catch {
+        std.json.Bad { .. } => return .Err(.Malformed),
+    }
+    if !root.is_object() {
+        return .Err(.Malformed)
+    }
+
+    let version_val = root.get("version") catch {
+        std.NotFound { .. } => return .Err(.Malformed),
+    }
+    let version = match version_val.as_u64() {
+        .Some(v) => v,
+        .None => {
+            if version_val.as_i64().is_some() {
+                return .Err(.UnsupportedVersion)
+            }
+            return .Err(.Malformed)
+        },
+    }
+    if version != LAYOUT_VERSION {
+        return .Err(.UnsupportedVersion)
+    }
+
+    let positions_val = root.get("positions") catch {
+        std.NotFound { .. } => return .Err(.Malformed),
+    }
+    if !positions_val.is_object() {
+        return .Err(.Malformed)
+    }
+
+    let out = LayoutSidecar.new()
+    match positions_val {
+        .Object { keys, values } => {
+            let n = keys.len()
+            if values.len() < n {
+                return .Err(.Malformed)
+            }
+            let i: u64 = 0u64
+            while i < n {
+                let id = keys.get(i).clone()
+                let pin = values.get(i).clone()
+                let x_val = pin.get("x") catch {
+                    std.NotFound { .. } => return .Err(.Malformed),
+                }
+                let y_val = pin.get("y") catch {
+                    std.NotFound { .. } => return .Err(.Malformed),
+                }
+                let x = match x_val.as_f64() {
+                    .Some(v) => v,
+                    .None => return .Err(.Malformed),
+                }
+                let y = match y_val.as_f64() {
+                    .Some(v) => v,
+                    .None => return .Err(.Malformed),
+                }
+                out.set(id, fascia.core.layout.Point { x, y })
+                i += 1u64
+            }
+        }
+        _ => return .Err(.Malformed),
+    }
+    .Ok(out)
 }
 
 pub fn read_layout_file(path: str) -> Result<LayoutSidecar, SidecarError> needs { std.sys.Fs } {
-    let _ = path
-    .Err(.Missing)
+    let present = std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => return .Err(.Io),
+    }
+    if !present {
+        return .Err(.Missing)
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return .Err(.Io),
+        std.Malformed => return .Err(.Malformed),
+    }
+    decode_layout(text)
 }
 
 /// Reading a missing sidecar for a diagram returns `Ok(LayoutSidecar.new())`; other errors propagate.
 pub fn read_layout_for(diagram_path: str) -> Result<LayoutSidecar, SidecarError> needs { std.sys.Fs } {
-    let _ = diagram_path
-    .Err(.Missing)
+    let res = read_layout_file(layout_path(diagram_path))
+    match res {
+        .Ok(s) => .Ok(s.clone()),
+        .Err(.Missing) => .Ok(LayoutSidecar.new()),
+        .Err(e) => .Err(e),
+    }
 }
 
 /// Write the sidecar atomically (temp file in same directory, then replace target).
 pub fn write_layout_file(path: str, sidecar: LayoutSidecar) -> Result<(), SidecarError> needs { std.sys.Fs } {
-    let _ = path
-    let _ = sidecar
+    let text = encode_layout(sidecar)
+    let bytes = std.bytes.of_str(text)
+    std.sys.Fs.write_atomic(path, bytes) catch {
+        std.sys.IoError { .. } => return .Err(.Io),
+    }
     .Ok(())
 }
 
 pub fn write_layout_for(diagram_path: str, sidecar: LayoutSidecar) -> Result<(), SidecarError> needs { std.sys.Fs } {
-    let _ = diagram_path
-    let _ = sidecar
-    .Ok(())
+    write_layout_file(layout_path(diagram_path), sidecar)
 }
 
 /// Prune stale pins against `doc` and atomically save `<slug>.layout.json`; returns count pruned.
@@ -107,8 +230,9 @@ pub fn save_pruned_layout(
     mut sidecar: LayoutSidecar,
     doc: fascia.core.ir.Document,
 ) -> Result<u64, SidecarError> needs { std.sys.Fs } {
-    let _ = diagram_path
-    let _ = sidecar
-    let _ = doc
-    .Ok(0u64)
+    let removed = sidecar.prune(doc)
+    match write_layout_for(diagram_path, sidecar) {
+        .Ok(_) => .Ok(removed),
+        .Err(e) => .Err(e),
+    }
 }

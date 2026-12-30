@@ -1308,3 +1308,109 @@ test "routing avoids target node interior on layered fixture" {
     assert on_border(l.nodes[e.to_ix].rect, e.to)
     assert !route_crosses_any_node(l, e, true)
 }
+
+priv fn t21_exact_pin(l: Layout, id: str, want: Point) {
+    let ix = find_node(l, id)
+    assert ix < l.nodes.len()
+    assert l.nodes[ix].rect.x == want.x
+    assert l.nodes[ix].rect.y == want.y
+}
+
+priv fn t21_node_size_matches(l: Layout, id: str, base: Layout) {
+    let li = find_node(l, id)
+    let bi = find_node(base, id)
+    assert li < l.nodes.len()
+    assert bi < base.nodes.len()
+    assert near(l.nodes[li].rect.w, base.nodes[bi].rect.w)
+    assert near(l.nodes[li].rect.h, base.nodes[bi].rect.h)
+}
+
+priv fn t21_check_node_geometry(l: Layout) {
+    assert rect_finite(l.bounds)
+    assert l.bounds.w >= 0.0 && l.bounds.h >= 0.0
+    for n in l.nodes {
+        assert rect_finite(n.rect)
+        assert n.rect.x >= l.bounds.x - 0.001
+        assert n.rect.y >= l.bounds.y - 0.001
+        assert n.rect.x + n.rect.w <= l.bounds.x + l.bounds.w + 0.001
+        assert n.rect.y + n.rect.h <= l.bounds.y + l.bounds.h + 0.001
+    }
+    let i: u64 = 0u64
+    while i < l.nodes.len() {
+        let j: u64 = i + 1u64
+        while j < l.nodes.len() {
+            assert !rects_overlap(l.nodes[i].rect, l.nodes[j].rect)
+            j += 1u64
+        }
+        i += 1u64
+    }
+}
+
+test "auto_layout_pinned places pinned nodes at exact coordinates and keeps measured size" {
+    let text = "@startuml\nclass Alpha as a {\n  +x: int\n}\nclass Beta as b {\n}\nclass Gamma as c {\n}\na --> b\nb --> c\n@enduml\n"
+    let doc = fascia.core.plantuml.parse_document(text)
+    let base = auto_layout(doc)
+    let pins = Map.new<str, Point>()
+    pins.insert("b", Point { x: 410.5, y: 120.25 })
+    let pinned = auto_layout_pinned(doc, pins)
+    assert pinned.nodes.len() == 3u64
+    assert pinned.edges.len() == 2u64
+    t21_exact_pin(pinned, "b", Point { x: 410.5, y: 120.25 })
+    t21_node_size_matches(pinned, "a", base)
+    t21_node_size_matches(pinned, "b", base)
+    t21_node_size_matches(pinned, "c", base)
+    t21_check_node_geometry(pinned)
+}
+
+test "auto_layout_pinned auto-places unpinned nodes deterministically around pins without overlap" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\nclass D as d {\n}\na --> b\nb --> c\nc --> d\n@enduml\n"
+    let doc = fascia.core.plantuml.parse_document(text)
+    let pins_a = Map.new<str, Point>()
+    pins_a.insert("a", Point { x: 500.5, y: 40.25 })
+    pins_a.insert("c", Point { x: 80.25, y: 360.75 })
+    pins_a.insert("ghost", Point { x: 999.5, y: 999.5 })
+    let first = auto_layout_pinned(doc, pins_a)
+    let pins_b = Map.new<str, Point>()
+    pins_b.insert("c", Point { x: 80.25, y: 360.75 })
+    pins_b.insert("a", Point { x: 500.5, y: 40.25 })
+    pins_b.insert("ghost", Point { x: 999.5, y: 999.5 })
+    let second = auto_layout_pinned(doc, pins_b)
+    assert t17_layouts_equal(first, second)
+    t21_check_node_geometry(first)
+    t21_exact_pin(first, "a", Point { x: 500.5, y: 40.25 })
+    t21_exact_pin(first, "c", Point { x: 80.25, y: 360.75 })
+    assert find_node(first, "ghost") == first.nodes.len()
+    for node in first.nodes {
+        assert node.id != "ghost"
+    }
+}
+
+test "auto_layout_pinned ignores unknown pins and matches auto_layout with no pins" {
+    let text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\na --> b\nb --> c\n@enduml\n"
+    let doc = fascia.core.plantuml.parse_document(text)
+    let base = auto_layout(doc)
+    let empty = Map.new<str, Point>()
+    let unmodified = auto_layout_pinned(doc, empty)
+    assert t17_layouts_equal(unmodified, base)
+    let unknown_only = Map.new<str, Point>()
+    unknown_only.insert("ghost", Point { x: 999.5, y: 888.25 })
+    let ignored = auto_layout_pinned(doc, unknown_only)
+    assert t17_layouts_equal(ignored, base)
+}
+
+test "auto_layout_pinned keeps existing pins exact when an unpinned element is added" {
+    let base_text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\na --> b\n@enduml\n"
+    let grown_text = "@startuml\nclass A as a {\n}\nclass B as b {\n}\nclass C as c {\n}\na --> b\nb --> c\n@enduml\n"
+    let pins = Map.new<str, Point>()
+    pins.insert("a", Point { x: 333.5, y: 111.25 })
+    let base_doc = fascia.core.plantuml.parse_document(base_text)
+    let grown_doc = fascia.core.plantuml.parse_document(grown_text)
+    let before = auto_layout_pinned(base_doc, pins)
+    let after = auto_layout_pinned(grown_doc, pins)
+    assert before.nodes.len() == 2u64
+    assert after.nodes.len() == 3u64
+    t21_exact_pin(before, "a", Point { x: 333.5, y: 111.25 })
+    t21_exact_pin(after, "a", Point { x: 333.5, y: 111.25 })
+    t21_check_node_geometry(before)
+    t21_check_node_geometry(after)
+}

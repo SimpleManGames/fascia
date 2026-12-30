@@ -64,7 +64,12 @@ pub fn open_watch(path: str) -> Option<watch.Watch> needs { std.sys.Fs } {
 
 /// BLAKE3 content hash of text as 64 lowercase hex characters.
 pub fn content_hash(text: str) -> str {
-    ""
+    let digest = std.hash.blake3(std.bytes.of_str(text))
+    let bytes: Vec<u8> = Vec.with_capacity(32u64)
+    for b in digest {
+        bytes.push(b)
+    }
+    std.text.to_hex(bytes)
 }
 
 /// Debounce window in milliseconds.
@@ -90,22 +95,61 @@ pub fn WatchState.new(path: str, initial_text: str) -> WatchState {
 }
 
 pub fn WatchState.record_self_write(mut s: WatchState, text: str) {
+    let h = content_hash(text)
+    s.self_hash = .Some(h.clone())
+    s.last_hash = .Some(h)
 }
 
 pub fn WatchState.note_change(mut s: WatchState, now_ms: u64) {
+    s.last_event_ms = .Some(now_ms)
 }
 
 pub fn WatchState.reload_due(s: WatchState, now_ms: u64) -> bool {
-    false
+    match s.last_event_ms {
+        .Some(t) => now_ms >= t.saturating_add(DEBOUNCE_MS),
+        .None => false,
+    }
+}
+
+priv fn hash_matches(h: str, candidate: Option<str>) -> bool {
+    match candidate {
+        .Some(v) => v == h,
+        .None => false,
+    }
 }
 
 pub fn WatchState.take_change(mut s: WatchState, text: str, now_ms: u64) -> Option<str> {
-    .None
+    if !s.reload_due(now_ms) {
+        return .None
+    }
+    let h = content_hash(text)
+    let suppressed = hash_matches(h, s.self_hash) || hash_matches(h, s.last_hash)
+    s.last_event_ms = .None
+    if suppressed {
+        return .None
+    }
+    s.last_hash = .Some(h)
+    .Some(text.clone())
 }
 
 /// Open and attach a watcher plus create WatchState seeded with initial_text.
 pub fn open_watch_state(path: str, initial_text: str) -> Option<(watch.Watch, WatchState)> needs { std.sys.Fs } {
-    .None
+    let dir = parent_dir(path)
+    let cfg = watch.Config.new()
+    cfg.coalesce_ms = 50u64
+    cfg.gitignore = false
+    cfg.ignore.push(".git")
+    cfg.ignore.push(".blood")
+    let w = watch.Watch.open(move cfg) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let attached = w.attach(dir)
+    if attached is .None {
+        watch.Watch.close(move w)
+        return .None
+    }
+    let state = WatchState.new(path, initial_text)
+    .Some((move w, state))
 }
 
 @derive(Eq, Show)
@@ -114,6 +158,15 @@ pub struct WatchPoll {
     pub pending: bool,
     pub status: str,
     pub error: bool,
+}
+
+priv fn event_matches_path(event_path: str, target_base: str) -> bool {
+    let ev_base = base_name(event_path)
+    if std.os.target_os() == 2u8 {
+        std.text.ascii_lower_str(ev_base) == std.text.ascii_lower_str(target_base)
+    } else {
+        ev_base == target_base
+    }
 }
 
 /// Poll the watcher (wait up to wait_ms), debounce bursts, suppress events whose
@@ -126,7 +179,104 @@ pub fn poll_watch(
     mut batch: Vec<watch.Event>,
     wait_ms: u64,
 ) -> WatchPoll needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
-    WatchPoll { text: .None, pending: false, status: "", error: false }
+    let now_ms = std.sys.Clock.now() / 1_000_000u64
+    let dir = parent_dir(s.path)
+
+    let poll_failed = false
+    let _ = w.next_batch(mut batch, wait_ms) catch {
+        std.sys.IoError { .. } => {
+            poll_failed = true
+            0u64
+        },
+    }
+
+    let overflows: Vec<watch.Overflow> = Vec.with_capacity(4u64)
+    let overflow_n = w.take_overflow(mut overflows)
+    if overflow_n > 0u64 {
+        let _ = w.rescan()
+    }
+
+    let target = base_name(s.path)
+    let relevant = false
+    if batch.len() > 0u64 {
+        for e in batch {
+            if event_matches_path(e.path, target) {
+                relevant = true
+            }
+        }
+        batch.clear()
+    }
+    if relevant || overflow_n > 0u64 {
+        s.note_change(now_ms)
+    }
+
+    let error_msg = ""
+    if poll_failed {
+        error_msg = "watch error: watcher poll failed"
+        s.last_event_ms = .None
+    }
+
+    let root_present = std.sys.Fs.exists(dir) catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !root_present {
+        if error_msg.len() == 0u64 {
+            error_msg = "watch error: watched directory is missing"
+        }
+        s.last_event_ms = .None
+    } else if error_msg.len() == 0u64 {
+        let root_recovered = false
+        if w.count() == 0u64 {
+            let attached = w.attach(dir)
+            if attached is .None {
+                error_msg = "watch error: cannot attach watcher"
+                s.last_event_ms = .None
+            } else {
+                root_recovered = true
+            }
+        }
+        if error_msg.len() == 0u64 {
+            let file_present = std.sys.Fs.exists(s.path) catch {
+                std.sys.IoError { .. } => false,
+            }
+            if !file_present {
+                error_msg = "watch error: diagram file is missing"
+                s.last_event_ms = .None
+            } else if root_recovered || (s.error.len() > 0u64 && s.last_event_ms is .None) {
+                s.note_change(now_ms)
+            }
+        }
+    }
+
+    let text: Option<str> = .None
+    if error_msg.len() == 0u64 && s.reload_due(now_ms) {
+        let loaded = try_read(s.path)
+        match loaded {
+            .Some(content) => {
+                let accepted = s.take_change(content, now_ms)
+                match accepted {
+                    .Some(next) => text = .Some(next),
+                    .None => {}
+                }
+            }
+            .None => {
+                error_msg = "watch error: cannot read diagram file"
+                s.last_event_ms = .None
+            }
+        }
+    }
+
+    if error_msg.len() > 0u64 {
+        s.error = error_msg.clone()
+    } else {
+        s.error = ""
+    }
+    WatchPoll {
+        text,
+        pending: s.last_event_ms is .Some(_),
+        status: error_msg.clone(),
+        error: error_msg.len() > 0u64,
+    }
 }
 
 /// Drain watcher events (waiting up to `wait_ms`) and report whether any event

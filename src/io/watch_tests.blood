@@ -192,6 +192,36 @@ test "self-write and last-accepted hashes suppress unchanged content" {
     }
 }
 
+test "self-write hash does not suppress a later external write back to the same content" {
+    let s = WatchState.new("diagram.puml", "alpha")
+
+    // The app records its own write of "beta".
+    s.record_self_write("beta")
+
+    // An external write of "gamma" is delivered and becomes the last accepted content.
+    s.note_change(1_000u64)
+    let external = s.take_change("gamma", 1_100u64)
+    match external {
+        .Some(text) => assert text == "gamma",
+        .None => assert false,
+    }
+
+    // The external writer then changes the file back to "beta". It differs from
+    // the last accepted content, so it must be delivered instead of being
+    // suppressed by the stale self-write hash.
+    s.note_change(2_000u64)
+    let back_to_beta = s.take_change("beta", 2_100u64)
+    match back_to_beta {
+        .Some(text) => assert text == "beta",
+        .None => assert false,
+    }
+
+    // Re-reading the already accepted content is still suppressed (last_hash).
+    s.note_change(3_000u64)
+    let repeated = s.take_change("beta", 3_100u64)
+    assert repeated is .None
+}
+
 test "poll_watch suppresses app self-writes and delivers external content once" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
         let tmp = std.r#test.TempDir.with_prefix("fascia-watch-self")?

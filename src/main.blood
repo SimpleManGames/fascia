@@ -21,14 +21,15 @@ pub fn main() -> u8 {
                 return 1u8
             }
         }
-        let w_opt = fascia.io.open_watch(path)
-        let w = match move w_opt {
-            .Some(handle) => handle,
+        let watch_opt = fascia.io.open_watch_state(path, diagram.text)
+        let watch_pair = match move watch_opt {
+            .Some(pair) => pair,
             .None => {
                 std.sys.Stdio.eprintln("fascia: cannot watch '${path}'")
                 return 1u8
             }
         }
+        let (w, watch_state) = watch_pair
         let batch: Vec<watch.Event> = Vec.with_capacity(16u64)
         let s = fascia.app.AppState {
             path,
@@ -51,7 +52,7 @@ pub fn main() -> u8 {
                 },
                 |mut s: fascia.app.AppState, move msg: fascia.app.Msg, mut cmds: ui.Cmds<fascia.app.Msg>| {
                     match msg {
-                        .Poll => fascia.app.poll_reload(mut s, mut w, mut batch),
+                        .Poll => fascia.app.poll_reload(mut s, mut w, mut watch_state, mut batch),
                         _ => fascia.app.update(mut s, msg, mut cmds),
                     }
                 },

@@ -154,23 +154,36 @@ pub fn shell(_s: AppState, mut sh: ui.app.Shell<u64, Msg>) {
     sh.on_close(Msg.Quit)
 }
 
-/// Drain watcher events without blocking; when the diagram file changed,
-/// reload/parse/layout it and replace the displayed diagram. A failed read
-/// keeps the last good render and reports the problem in the status line.
-pub fn poll_reload(mut s: AppState, mut w: watch.Watch, mut batch: Vec<watch.Event>)
-    needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
-    let hit = fascia.io.poll_events(mut w, s.path, mut batch, 0u64)
-    if hit {
-        let loaded = fascia.io.load_diagram(s.path)
-        match move loaded {
-            .Some(next) => {
-                if next.text != s.diagram.text {
-                    s.diagram = move next
-                    s.status = status_line(s.diagram.doc, s.diagram.text)
-                }
+/// Drain watcher events without blocking; when a debounced external change
+/// delivers new text, parse/layout it and replace the displayed diagram.
+/// Watcher errors keep the last good render and report the problem in the
+/// status line until the watcher recovers.
+pub fn poll_reload(
+    mut s: AppState,
+    mut w: watch.Watch,
+    mut ws: fascia.io.WatchState,
+    mut batch: Vec<watch.Event>,
+) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let poll = fascia.io.poll_watch(mut w, mut ws, mut batch, 0u64)
+    if poll.error {
+        s.status = poll.status.clone()
+        return
+    }
+    let had_watch_error = s.status.starts_with("watch error: ")
+    let status_empty = poll.status.len() == 0u64
+    match poll.text {
+        .Some(text) => {
+            if text != s.diagram.text {
+                let next = fascia.io.parse_diagram(text)
+                s.diagram = move next
+                s.status = status_line(s.diagram.doc, s.diagram.text)
+            } else if had_watch_error {
+                s.status = status_line(s.diagram.doc, s.diagram.text)
             }
-            .None => {
-                s.status = "read failed  -  keeping the last good render"
+        }
+        .None => {
+            if had_watch_error && status_empty {
+                s.status = status_line(s.diagram.doc, s.diagram.text)
             }
         }
     }

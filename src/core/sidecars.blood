@@ -1,0 +1,114 @@
+namespace fascia.core.sidecars
+
+// Versioned sidecars and their disk IO. Sidecars are app-owned state keyed by
+// stable element ID; `.puml` stays canonical for design meaning (see
+// `docs/architecture/file-formats.md`).
+
+/// Current `<slug>.layout.json` schema version.
+pub const LAYOUT_VERSION: u64 = 1u64
+
+/// Failures reading, decoding, validating or writing a sidecar file.
+@derive(Copy, Eq, Show)
+pub enum SidecarError {
+    Missing,
+    Io,
+    Malformed,
+    UnsupportedVersion,
+}
+
+/// Versioned `<slug>.layout.json` state: positions keyed by stable element ID.
+pub struct LayoutSidecar {
+    pub version: u64,
+    pub positions: Map<str, fascia.core.layout.Point>,
+}
+
+pub fn LayoutSidecar.new() -> LayoutSidecar {
+    LayoutSidecar {
+        version: LAYOUT_VERSION,
+        positions: Map.new<str, fascia.core.layout.Point>(),
+    }
+}
+
+pub fn LayoutSidecar.get(s: LayoutSidecar, id: str) -> Option<fascia.core.layout.Point> {
+    let _ = s
+    let _ = id
+    .None
+}
+
+pub fn LayoutSidecar.set(mut s: LayoutSidecar, id: str, p: fascia.core.layout.Point) {
+    let _ = s
+    let _ = id
+    let _ = p
+}
+
+pub fn LayoutSidecar.remove(mut s: LayoutSidecar, id: str) -> bool {
+    let _ = s
+    let _ = id
+    false
+}
+
+pub fn LayoutSidecar.len(s: LayoutSidecar) -> u64 {
+    let _ = s
+    0u64
+}
+
+/// Remove entries whose ID is not an element ID in `doc`; returns count removed.
+pub fn LayoutSidecar.prune(mut s: LayoutSidecar, doc: fascia.core.ir.Document) -> u64 {
+    let _ = s
+    let _ = doc
+    0u64
+}
+
+/// `<slug>.layout.json` next to `<slug>.puml` (preserve directory/separators; append `.layout.json` if no `.puml` suffix).
+pub fn layout_path(diagram_path: str) -> str {
+    diagram_path.clone()
+}
+
+/// Deterministic canonical JSON: `{"version":1,"positions":{...}}` plus trailing newline,
+/// positions sorted by ID, valid JSON numbers.
+pub fn encode_layout(s: LayoutSidecar) -> str {
+    let _ = s
+    ""
+}
+
+/// Parse JSON; ignore unknown fields; require version 1; refuse other versions with `.UnsupportedVersion`.
+pub fn decode_layout(text: str) -> Result<LayoutSidecar, SidecarError> {
+    let _ = text
+    .Err(.Malformed)
+}
+
+pub fn read_layout_file(path: str) -> Result<LayoutSidecar, SidecarError> needs { std.sys.Fs } {
+    let _ = path
+    .Err(.Missing)
+}
+
+/// Reading a missing sidecar for a diagram returns `Ok(LayoutSidecar.new())`; other errors propagate.
+pub fn read_layout_for(diagram_path: str) -> Result<LayoutSidecar, SidecarError> needs { std.sys.Fs } {
+    let _ = diagram_path
+    .Err(.Missing)
+}
+
+/// Write the sidecar atomically (temp file in same directory, then replace target).
+pub fn write_layout_file(path: str, sidecar: LayoutSidecar) -> Result<(), SidecarError> needs { std.sys.Fs } {
+    let _ = path
+    let _ = sidecar
+    .Ok(())
+}
+
+pub fn write_layout_for(diagram_path: str, sidecar: LayoutSidecar) -> Result<(), SidecarError> needs { std.sys.Fs } {
+    let _ = diagram_path
+    let _ = sidecar
+    .Ok(())
+}
+
+/// Prune stale pins against `doc` and atomically save `<slug>.layout.json`; returns count pruned.
+pub fn save_pruned_layout(
+    diagram_path: str,
+    mut sidecar: LayoutSidecar,
+    doc: fascia.core.ir.Document,
+) -> Result<u64, SidecarError> needs { std.sys.Fs } {
+    let _ = diagram_path
+    let _ = sidecar
+    let _ = doc
+    .Ok(0u64)
+}

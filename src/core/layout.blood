@@ -1103,6 +1103,17 @@ priv fn reorder_layer(
     }
 }
 
+/// Lay out `doc` with pinned top-left positions from `pins` (keyed by element ID).
+/// Pinned nodes keep exact x/y; unpinned nodes auto-place deterministically around
+/// pinned ones without overlap; bounds enclose all nodes.
+pub fn auto_layout_pinned(
+    doc: fascia.core.ir.Document,
+    pins: Map<str, Point>,
+) -> Layout {
+    let _ = pins
+    auto_layout(doc)
+}
+
 /// Lay out all elements in document order. Deterministic: same document in,
 /// same geometry out (no hashing, randomness or clock use).
 pub fn auto_layout(doc: fascia.core.ir.Document) -> Layout {

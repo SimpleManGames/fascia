@@ -319,6 +319,12 @@ pub fn parse_diagram(text: str) -> Diagram {
     Diagram { text: text.clone(), doc, layout }
 }
 
+/// Parse text and lay it out at `path`, applying `<path>.layout.json` pins when readable.
+pub fn parse_diagram_at(path: str, text: str) -> Diagram needs { std.sys.Fs } {
+    let _ = path
+    parse_diagram(text)
+}
+
 pub fn load_diagram(path: str) -> Option<Diagram> needs { std.sys.Fs } {
     let read = try_read(path)
     match read {

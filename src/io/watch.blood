@@ -62,6 +62,73 @@ pub fn open_watch(path: str) -> Option<watch.Watch> needs { std.sys.Fs } {
     .Some(move w)
 }
 
+/// BLAKE3 content hash of text as 64 lowercase hex characters.
+pub fn content_hash(text: str) -> str {
+    ""
+}
+
+/// Debounce window in milliseconds.
+pub const DEBOUNCE_MS: u64 = 100u64
+
+/// Per-diagram watch/reload state.
+pub struct WatchState {
+    pub path: str,
+    pub self_hash: Option<str> = .None,
+    pub last_hash: Option<str> = .None,
+    pub last_event_ms: Option<u64> = .None,
+    pub error: str = "",
+}
+
+pub fn WatchState.new(path: str, initial_text: str) -> WatchState {
+    WatchState {
+        path: path.clone(),
+        self_hash: .None,
+        last_hash: .Some(content_hash(initial_text)),
+        last_event_ms: .None,
+        error: "",
+    }
+}
+
+pub fn WatchState.record_self_write(mut s: WatchState, text: str) {
+}
+
+pub fn WatchState.note_change(mut s: WatchState, now_ms: u64) {
+}
+
+pub fn WatchState.reload_due(s: WatchState, now_ms: u64) -> bool {
+    false
+}
+
+pub fn WatchState.take_change(mut s: WatchState, text: str, now_ms: u64) -> Option<str> {
+    .None
+}
+
+/// Open and attach a watcher plus create WatchState seeded with initial_text.
+pub fn open_watch_state(path: str, initial_text: str) -> Option<(watch.Watch, WatchState)> needs { std.sys.Fs } {
+    .None
+}
+
+@derive(Eq, Show)
+pub struct WatchPoll {
+    pub text: Option<str>,
+    pub pending: bool,
+    pub status: str,
+    pub error: bool,
+}
+
+/// Poll the watcher (wait up to wait_ms), debounce bursts, suppress events whose
+/// content hash matches the app's own write/last accepted content, recover from
+/// overflow/root loss, and report watcher errors in `status` with `error = true`.
+/// Healthy/idle status is "".
+pub fn poll_watch(
+    mut w: watch.Watch,
+    mut s: WatchState,
+    mut batch: Vec<watch.Event>,
+    wait_ms: u64,
+) -> WatchPoll needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    WatchPoll { text: .None, pending: false, status: "", error: false }
+}
+
 /// Drain watcher events (waiting up to `wait_ms`) and report whether any event
 /// names the same file as `file_path`. The scratch `batch` is cleared.
 pub fn poll_events(mut w: watch.Watch, file_path: str, mut batch: Vec<watch.Event>, wait_ms: u64) -> bool

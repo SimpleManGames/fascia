@@ -258,6 +258,12 @@ priv fn state_test_valid_source() -> str {
     "@startuml\nclass A as a {\n}\nclass B as b {\n}\na --> b\n@enduml\n"
 }
 
+priv fn state_test_pause(ms: u64) needs { std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    let wait_ns = ms * 1_000_000u64
+    while std.sys.Clock.now() - start < wait_ns {}
+}
+
 priv fn state_test_diag(
     line: u32,
     severity: fascia.core.ir.Severity,
@@ -539,4 +545,137 @@ test "apply_source never writes diagram or sidecar files on parse or read failur
     assert std.sys.Fs.read_text(diagram_path)? == original
     assert std.sys.Fs.read_text(layout_path)? == sidecar_text
     assert std.sys.Fs.list(root)?.len() == 2u64
+}
+
+test "poll_reload keeps parse failure state when watcher recovers on still-broken content" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("fascia-status-watch-recover")?
+        defer tmp.close() ?? ()
+        let base: str = tmp.path().clone()
+        let root: str = std.path.join(base, "watched")
+        std.sys.Fs.make_dir_all(root)?
+        let diagram_path: str = std.path.join(root, "diagram.puml")
+        let initial = state_test_valid_source()
+        std.sys.write_text(diagram_path, initial)?
+
+        let initial_diagram = fascia.io.parse_diagram(initial)
+        let initial_lines = diagnostics_lines(initial_diagram.doc)
+        let initial_status = status_line(initial_diagram.doc, initial_diagram.text)
+        let state = AppState {
+            path: diagram_path.clone(),
+            diagram: initial_diagram,
+            status: initial_status,
+            status_lines: initial_lines,
+            has_error: false,
+        }
+        assert state.status_lines.len() == 0u64
+        assert !state.has_error
+        let initial_x = state.diagram.layout.nodes[0].rect.x
+        let initial_y = state.diagram.layout.nodes[0].rect.y
+
+        let w_opt = fascia.io.open_watch_state(diagram_path, initial)
+        let pair = match move w_opt {
+            .Some(p) => p,
+            .None => {
+                assert false
+                return
+            },
+        }
+        let (w, ws_pair) = pair
+        defer watch.Watch.close(move w)
+        let ws = ws_pair
+        let batch: Vec<watch.Event> = Vec.with_capacity(16u64)
+        poll_reload(mut state, mut w, mut ws, mut batch)
+        assert !state.has_error
+
+        // 1. External write breaks the file: parse failure keeps the last good render.
+        let broken = "@startuml\nclass A as a {\n  +x: int\n"
+        std.sys.write_text(diagram_path, broken)?
+        let saw_parse_error = false
+        let start_parse = std.sys.Clock.now()
+        while std.sys.Clock.now() - start_parse < 3_000_000_000u64 && !saw_parse_error {
+            poll_reload(mut state, mut w, mut ws, mut batch)
+            if state.has_error && state.status_lines.contains("line 2: unclosed element block") {
+                saw_parse_error = true
+            }
+            state_test_pause(10u64)
+        }
+        assert saw_parse_error
+        assert state.has_error
+        assert state.status.contains("error(s)")
+        assert state.status.contains("keeping the last good render")
+        assert state.status_lines.contains("line 2: unclosed element block")
+        assert state.status_lines.contains("missing @enduml")
+        assert state.diagram.text == initial
+        assert state.diagram.layout.nodes.len() == 2u64
+        assert state.diagram.layout.nodes[0].rect.x == initial_x
+        assert state.diagram.layout.nodes[0].rect.y == initial_y
+
+        // 2. Watcher/read error while the file is still broken.
+        std.sys.Fs.remove_tree(root)?
+        let saw_watch_error = false
+        let start_watch = std.sys.Clock.now()
+        while std.sys.Clock.now() - start_watch < 3_000_000_000u64 && !saw_watch_error {
+            poll_reload(mut state, mut w, mut ws, mut batch)
+            if state.has_error && state.status.starts_with("watch error: ") {
+                saw_watch_error = true
+            }
+            state_test_pause(10u64)
+        }
+        assert saw_watch_error
+        assert state.has_error
+
+        // 3. Watcher recovers with the SAME still-broken content; the parse error
+        // must remain instead of being cleared from the stale last-good document.
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.write_text(diagram_path, broken)?
+        let watch_recovered = false
+        let start_recover = std.sys.Clock.now()
+        while std.sys.Clock.now() - start_recover < 3_000_000_000u64 && !watch_recovered {
+            poll_reload(mut state, mut w, mut ws, mut batch)
+            if !state.status.starts_with("watch error: ") {
+                watch_recovered = true
+            }
+            state_test_pause(10u64)
+        }
+        assert watch_recovered
+        // Let the debounce window and any suppressed watcher event settle.
+        let settle_start = std.sys.Clock.now()
+        while std.sys.Clock.now() - settle_start < 500_000_000u64 {
+            poll_reload(mut state, mut w, mut ws, mut batch)
+            state_test_pause(20u64)
+        }
+        assert state.has_error
+        assert state.status_lines.contains("line 2: unclosed element block")
+        assert state.status_lines.contains("missing @enduml")
+        assert state.status.contains("error(s)")
+        assert state.status.contains("keeping the last good render")
+        assert state.diagram.text == initial
+        assert state.diagram.layout.nodes.len() == 2u64
+        assert state.diagram.layout.nodes[0].rect.x == initial_x
+        assert state.diagram.layout.nodes[0].rect.y == initial_y
+
+        // 4. Fixing the file recovers automatically.
+        let fixed = "@startuml\nclass FixedOne as fixed {\n}\n@enduml\n"
+        std.sys.write_text(diagram_path, fixed)?
+        let diagram_updated = false
+        let start_fix = std.sys.Clock.now()
+        while std.sys.Clock.now() - start_fix < 3_000_000_000u64 && !diagram_updated {
+            poll_reload(mut state, mut w, mut ws, mut batch)
+            if state.diagram.text == fixed {
+                diagram_updated = true
+            }
+            state_test_pause(10u64)
+        }
+        assert diagram_updated
+        assert !state.has_error
+        assert state.status_lines.len() == 0u64
+        assert state.status.contains("live preview")
+        assert !state.status.contains("keeping the last good render")
+        assert state.diagram.text == fixed
+        assert fascia.core.ir.Document.element_count(state.diagram.doc) == 1u64
+        let final_els = fascia.core.ir.Document.elements(state.diagram.doc)
+        assert final_els[0].name == "FixedOne"
+        assert state.diagram.layout.nodes.len() == 1u64
+    }
 }
